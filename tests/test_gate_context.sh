@@ -525,9 +525,10 @@ case_gates_yml_base_scripts() {
   # Each such job: the head (full history) checked out first, then the base into .base.
   local j
   for j in context rails-proof scope tamper commit-check attest-verify build-test desk depends-on tier-order owners halt-guard flaky; do
-    check "$j: checkout head (fetch-depth 0), then base into .base" \
+    check "$j: checkout head (fetch-depth 0), then base into .base$([ "$j" != build-test ] || echo ", no token left on the disk")" \
       eq "$(yq -o=json -I=0 ".jobs[\"$j\"].steps | map(select((.uses // \"\") | test(\"^actions/checkout@\")) | .with)" "$wf")" \
-         '[{"ref":"${{ env.GATE_HEAD }}","fetch-depth":0},{"ref":"${{ env.GATE_BASE }}","path":".base"}]'
+         "$(jq -c --arg j "$j" 'if $j == "build-test" then map(. + {"persist-credentials": false}) else . end' \
+              <<<'[{"ref":"${{ env.GATE_HEAD }}","fetch-depth":0},{"ref":"${{ env.GATE_BASE }}","path":".base"}]')"
     check "$j: no if: (it reports on pull_request and merge_group)" eq "$(yq -r ".jobs[\"$j\"] | has(\"if\")" "$wf")" false
   done
   check "GATE_BASE / GATE_HEAD are the queue's inputs, else the event's base and head; GATE_QUEUE_PR the queue's pr" \
