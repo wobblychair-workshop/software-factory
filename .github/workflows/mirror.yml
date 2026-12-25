@@ -24,6 +24,7 @@ concurrency:
 permissions:
   contents: read
   issues: write
+  pull-requests: read
 defaults:
   run:
     shell: bash

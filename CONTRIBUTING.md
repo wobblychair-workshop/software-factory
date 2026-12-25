@@ -3,11 +3,8 @@
 ## As a human
 
 1. Read `PROJECT.md` and `factory/RULES.md`.
-2. Open a request as a GitHub Issue. Intake drafts a ticket from it; the weekly desk
-   approves or rejects. Requests that cannot cite a `PROJECT.md` line are rejected.
-3. If you want to run a node: `git clone`, then `/factory:join` inside Claude Code. The
-   wizard prints what it will install before it installs it.
-4. Human-authored PRs take the same gates and the same prosecution as agent PRs. No
+2. Not open for joining yet; members come in through `/tank workshop`.
+3. Human-authored PRs take the same gates and the same prosecution as agent PRs. No
    exemption.
 
 ## Sign-off and disclosure

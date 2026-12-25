@@ -1,6 +1,6 @@
 ---
 name: join
-description: Join this box to the Distributed Software Factory as a node. Runs factory/bin/join.sh, which probes the machine, plans and installs the pinned toolchain in user space, prints the token and runner instructions, and commits the node manifest to the `nodes` branch. Use when a member says "join the factory", "set up my node", or runs /factory:join.
+description: Join this box to the Distributed Software Factory as a node. Runs factory/bin/join.sh, which probes the machine, plans and installs the pinned toolchain in user space, prints the token instructions, and commits the node manifest to the `nodes` branch. Use when a member says "join the factory", "set up my node", or runs /factory:join.
 ---
 
 # /factory:join
@@ -56,11 +56,11 @@ with `ls-remote`). `--apply` writes only inside the clone (the `nodes` commit) a
    | each usable adapter | `factory/policy/adapters.json` | claude-code: `npm install -g --prefix $FACTORY_HOME @anthropic-ai/claude-code@<pin>`; others have no recipe yet (install by hand) |
 
    ADLC 1.12.0 has no plugin-install command (`adlc --help`), so the wizard installs none.
-3. **Register, by hand.** The wizard prints the fine-grained token page (only this repository;
-   Contents read and write; 90-day expiry; it may write only `ticket/**`, `nodes/**`,
-   `refs/locks/**` — the token form has no ref field, so the repo's rules hold that line, and
-   whether GitHub scopes it is measured at first join) and the self-hosted runner page and
-   `./config.sh … --labels factory-node --name <handle>` command. It never creates either.
+3. **Register, by hand.** The wizard prints the fine-grained token page. The token's rights:
+   Contents, Issues and Pull requests, read and write, on this one repository (GitHub adds
+   Metadata, read); 90-day expiry. It may write only `ticket/**`, `nodes/**`, `refs/locks/**` and
+   `refs/notes/factory-attest`: the token form has no ref field, so the repo's rules hold that
+   line, and whether GitHub scopes it is measured at first join. The wizard never creates the token.
    `--token-file` stores a `github_pat_…` token at `$FACTORY_HOME/token` (0600).
    It also prints the line **you** run once for the quota reading (ruling Q5), after
    `. $FACTORY_HOME/env`: `cux add --no-alias`. Why: the run loop's governor

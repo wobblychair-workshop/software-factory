@@ -12,6 +12,7 @@
 # requests write and names refs/notes/factory-attest among its refs (T30: the node pushes its attest
 # note there), and ~/.factory/env exports GH_TOKEN from the stored token (cases cux-line,
 # home-diff, review-field); tamperguard is installed on the CPython diff-gates.sh pins (case plan).
+# Nothing join prints asks for a GitHub runner on the member's computer (case no-runner).
 set -euo pipefail
 # shellcheck source=tests/fakes/lib.sh
 . "$(dirname "$0")/fakes/lib.sh"
@@ -743,7 +744,7 @@ case_cux_line() {
   cred0="$(snapshot "$HOME/.claude")"
   jn --handle node-a --no-suite
   check "the register step prints the cux line, who runs it, and why" eval \
-    'grep -qF "  c. Quota account, run by you after \`. $fh/env\` (the wizard never runs it): cux add --no-alias" <<<"$OUT" &&
+    'grep -qF "  b. Quota account, run by you after \`. $fh/env\` (the wizard never runs it): cux add --no-alias" <<<"$OUT" &&
      grep -qF "Why: the run loop'"'"'s governor (factory/bin/lib/governor.sh) reads \`cux usage show\` before every claim and never claims on an unknown reading: with no cux account every slot sleeps 10 minutes" <<<"$OUT" &&
      grep -qF -- "--no-alias: the factory counts accounts and never names them" <<<"$OUT"'
   check "  it sits in step 3, before the manifest" eval 'sed -n "/^== 3\/5/,/^== 4\/5/p" <<<"$OUT" | grep -qF "cux add --no-alias"'
@@ -776,9 +777,32 @@ case_cux_line() {
   check "  no cux store was created" eval '[ ! -e "$HOME/.config/cux" ] && [ ! -e "$HOME/.cux" ] && [ -z "$(find "$fh" -path "*cux*" ! -path "$fh/bin/cux" ! -path "$fh/tmp/cux*" -print -quit)" ]'
 }
 
+case_no_runner() {
+  join_setup
+  local skill="$REPO_ROOT/factory/skills/join/SKILL.md"
+  no_runner() {  # nothing the last jn printed, on stdout or stderr, speaks of a runner
+    ! grep -iF runner <<<"$OUT$ERR" | sed 's/^/      printed: /' | grep .
+  }
+  jn --handle node-a --no-suite
+  check "dry run, to its end: exit 0, step 5 printed" eval '[ "$RC" = 0 ] && grep -q "^== 5/5" <<<"$OUT"'
+  check "  no word of a runner" no_runner
+  jn --handle node-a --no-suite --json
+  check "--json: exit 0, no word of a runner" eval '[ "$RC" = 0 ] && no_runner'
+  check "--json: register holds the token and the quota line, nothing else" eq "$(jq -c '.register | keys' <<<"$OUT")" '["quota","token"]'
+  printf 'github_pat_%s\n' 11ABCDEFG0123456789_abcdefghijklmnop >"$WORLD/pat"
+  jn --handle node-a --apply --no-suite --token-file "$WORLD/pat"
+  check "--apply from nothing, to its end: exit 0, step 5 printed" eval '[ "$RC" = 0 ] && grep -q "^== 5/5" <<<"$OUT"'
+  check "  no word of a runner" no_runner
+  jn --help
+  check "the help text was printed, with no word of a runner" eval 'has_err "3. register" && no_runner'
+  check "the join skill has no word of a runner" eval '! grep -niF runner "$skill"'
+  check "the join skill names the rights that join.sh asks for" \
+    grep -qF "Contents, Issues and Pull requests, read and write" "$skill"
+}
+
 for c in dry-run-ok slots refuse-no-sandbox refuse-macos-sandbox refuse-skip-permissions-rc \
          refuse-skip-permissions-settings refuse-no-adapter refuse-schema refuse-other heavy-gates plan \
-         home-diff nodes-cas no-nodes-branch validator usage shim-prereqs lint-shellcheck lint-actionlint review-pin review-field cux-line; do
+         home-diff nodes-cas no-nodes-branch validator usage shim-prereqs lint-shellcheck lint-actionlint review-pin review-field cux-line no-runner; do
   run_case "$c"
 done
 [ "$FAILED" = 0 ]
