@@ -277,7 +277,9 @@ case "$reason" in
       eq "$rc $outcome ${lock_now:-released} $ncomments $(f .sleep_seconds)" "0 released released 1 1800" ;;
   lock-held|ticket-blocked|mirror-fetch-failed)
     check "$reason: exit 0, released, nap 10 min" eq "$rc $outcome ${lock_now:-released} $(f .sleep_seconds)" "0 released released 600" ;;
-  tamper|scope-fail)
+  secret-scan-error)   # the scan could not look (ADR-0009): the slot stops
+    check "$reason: exit 1, released, nothing pushed" eq "$rc $outcome ${lock_now:-released} ${origin_branch:-none}" "1 released released none" ;;
+  tamper|scope-fail|secret-*)
     check "$reason: desk, needs-desk, nothing pushed" eq "$outcome $(grep -c needs-desk <<<"$labels") ${origin_branch:-none}" "desk 1 none" ;;
   *)  # run-level fleet reasons and the loop's own failures stop the slot
     check "$reason: exit 1, released, slot stopped" eq "$rc $outcome ${lock_now:-released}" "1 released released" ;;

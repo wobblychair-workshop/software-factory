@@ -87,6 +87,13 @@ run_setup() {
   export FACTORY_FLEET_PIN=1.12.0   # the fake copies fleet 1.12.0
   export FAKE_FLEET_TRANSCRIPT="worker said: $MARK" FAKE_TAMPERGUARD_DETAIL="assert True  # $MARK"
   export FAKE_ADLC_TICKETS='[{"id": "T-run", "title": "add hello.sh", "body": "Build hello.sh. '"$MARK"'", "rails": ["tests/rail/**"]}]'
+  # The node's own login, made up: secret-scan.sh compares each push with it (ADR-0009). run.sh never sees the
+  # HOME of whoever runs this test.
+  export HOME="$WORLD/home"; unset GH_TOKEN GITHUB_TOKEN
+  mkdir -p "$HOME/.claude"
+  LOGIN="made-up/$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')+Zq9"
+  jq -n --arg v "$LOGIN" '{claudeAiOauth: {accessToken: $v, scopes: ["user:inference"]}}' >"$HOME/.claude/.credentials.json"
+  unset FAKE_FLEET_CONTENT FAKE_FLEET_MODE
   unset FAKE_FLEET_REASON FAKE_FLEET_REASONS FAKE_FLEET_FILE FAKE_TAMPERGUARD_VERDICT FAKE_FLEET_STRIKES FAKE_CLAUDE_VERSION
   : >"$FAKE_CUX_LOG"; : >"$FAKE_FLEET_LOG"; : >"$FAKE_RALON_LOG"; : >"$FAKE_VETTO_LOG"; : >"$FAKE_TAMPERGUARD_LOG"
   mkdir -p "$WORLD/bin" "$WORLD/prs"
@@ -1385,12 +1392,110 @@ case_rebase_survives() {
     eq "$(label_edits) $(labels)" '[["--add-label","in-review","--remove-label","ready,in-progress,rebase-strike"]] in-review,w:light'
 }
 
+# ------------------------------------------------------------------ nothing secret leaves (ADR-0009)
+# The search itself is tests/test_secret_scan.sh; here: what the loop does with its answer.
+value_absent() {  # the login's value is in nothing that left the node, and in no log
+  { git -C "$FAKE_GH_GIT" log --format=%B --all; command cat "$FAKE_GH_LOG"; printf '%s\n' "$OUT"
+    jq -r '.issues[].comments[].body' "$FAKE_GH_ISSUES"; command cat "$WORLD/err"; } >"$WORLD/outbound.txt"
+  ! grep -rqF -- "$LOGIN" "$WORLD/outbound.txt" "$FACTORY_HOME/run"
+}
+no_new_ref() { eq "$(git -C "$FAKE_GH_GIT" for-each-ref --format='%(objectname) %(refname)' | grep -v refs/locks/)" "$1"; }
+secret_desk() {  # secret_desk <code> <refs before>
+  # shellcheck disable=SC2034  # both are read by the evals below
+  local code="$1" before="$2"
+  check "$1: the desk, the loop goes on" eq "$RC $(field '"\(.outcome) \(.reason) \(.secret_scan)"')" "0 desk $1 $1"
+  check "  the origin has no new ref, and there is no PR" \
+    eval 'no_new_ref "$before" && [ "$(jq ".pulls // [] | length" "$FAKE_GH_ISSUES")" = 0 ]'
+  check "  the comment names the code and says nothing was pushed; the marker has it too" \
+    eval 'grep -qF "reason \`$code\`" <<<"$(last_comment)" && grep -qF "Nothing pushed." <<<"$(last_comment)" && eq "$(marker)" "$(want_marker "$code")"'
+  check "  needs-desk, ready removed, lock released, no worktree, no slot state" \
+    eq "$(labels) $(lock)$([ -e "$WT" ] && echo kept)$([ -e "$FACTORY_HOME/run/slot-1.json" ] && echo state)" "in-progress,needs-desk,w:light "
+  check "  the value is in no comment, call, message or log" value_absent
+}
+case_secret_forms() {
+  local form code refs tok
+  tok="$(head -c 400 /dev/urandom | base64 -w0 | tr -d '+/=' | cut -c1-48)"
+  while read -r form code; do
+    run_setup
+    refs="$(git -C "$FAKE_GH_GIT" for-each-ref --format='%(objectname) %(refname)')"
+    case "$form" in
+      plain) FAKE_FLEET_CONTENT="echo $LOGIN" ;;
+      base64) FAKE_FLEET_CONTENT="echo $(printf 'x%s' "$LOGIN" | base64 -w0)" ;;
+      hex) FAKE_FLEET_CONTENT="echo $(printf %s "$LOGIN" | od -An -v -tx1 | tr -d ' \n')" ;;
+      url) FAKE_FLEET_CONTENT="echo $(jq -rn --arg v "$LOGIN" '$v | @uri')" ;;
+      reversed) FAKE_FLEET_CONTENT="echo $(printf %s "$LOGIN" | rev)" ;;
+      spaced) FAKE_FLEET_CONTENT="echo $(printf %s "$LOGIN" | sed 's/./& /g')" ;;
+      pattern) FAKE_FLEET_CONTENT="echo sk-ant""-api03-$tok" ;;
+      random) FAKE_FLEET_CONTENT="echo $tok" ;;
+      binary) FAKE_FLEET_CONTENT=$'\xff\xfe\x01' ;;
+      large) FAKE_FLEET_CONTENT="$(printf 'echo hello %.0s' {1..9400})" ;;
+      symlink) FAKE_FLEET_CONTENT=/etc/hostname; export FAKE_FLEET_MODE=120000 ;;
+    esac
+    export FAKE_FLEET_CONTENT
+    loop --once
+    secret_desk "$code" "$refs"
+  done <<'EOF2'
+plain secret-login-plain
+base64 secret-login-base64
+hex secret-login-hex
+url secret-login-url
+reversed secret-login-reversed
+spaced secret-login-spaced
+pattern secret-pattern-claude
+random secret-random-string
+binary secret-binary-file
+large secret-large-file
+symlink secret-symlink
+EOF2
+}
+case_secret_partial() {  # the partial branch of a pause or an ended claim is a push too
+  local r refs
+  for r in quota-paused wall-clock strikes-exhausted flail; do
+    run_setup
+    refs="$(git -C "$FAKE_GH_GIT" for-each-ref --format='%(objectname) %(refname)')"
+    export FAKE_FLEET_REASON="$r" FAKE_FLEET_CONTENT="echo $LOGIN"
+    loop --once
+    check "fleet ended with $r" eq "$(field .fleet.reason)" "$r"
+    secret_desk secret-login-plain "$refs"
+  done
+}
+case_secret_scan_error() {  # it could not look: nothing is pushed, and the slot stops
+  local r
+  for r in success quota-paused flail; do
+    run_setup
+    rm "$HOME/.claude/.credentials.json"
+    export FAKE_FLEET_REASON="$r"
+    loop --once
+    check "$r, and the login cannot be read: exit 1, released" \
+      eq "$RC $(field '"\(.outcome) \(.reason) \(.secret_scan)"')" "1 released secret-scan-error error"
+    check "  nothing pushed, no attest note, the lock released, no slot state" \
+      eval '[ -z "$(pushed)$(lock)" ] && no_notes && [ ! -e "$FACTORY_HOME/run/slot-1.json" ]'
+  done
+}
+case_secret_clean() {  # an ordinary build: searched, then pushed; a public name of the node is no secret
+  run_setup
+  jq -n '{oauthAccount: {displayName: "dev-box", emailAddress: "someone@example.invalid"}}' >"$HOME/.claude.json"
+  loop --once
+  check "an ordinary build is searched and pushed" eq "$RC $(field '"\(.outcome) \(.secret_scan)"') $([ -n "$(pushed)" ] && echo pushed)" "0 built pass pushed"
+  check "  the search comes before the push" eq "$(field '(.actions | index("secret-scan")) < (.actions | index("push ticket/T-run/dev-box"))')" true
+}
+case_reason_closed_list() {  # what goes into a comment from fleet's document is one of fleet's own words
+  local v=ab12cd34-0a1b-4c2d-8e3f-a1b2c3d4e5f6
+  run_setup
+  export FAKE_FLEET_REASON="$v"
+  loop --once
+  check "a reason of small letters that fleet does not have (an account's UUID): unrecognized" eq "$RC $(field .reason)" "1 unrecognized"
+  check "  it is in no comment and not in the ledger" \
+    eval '! jq -r ".issues[].comments[].body" "$FAKE_GH_ISSUES" | grep -qF "$v" && ! grep -qF "$v" "$FACTORY_HOME/run/ledger.jsonl"'
+}
+
 for c in ${CASES:-success scope-fail rails-fail no-adversarial-review tamper policy-render policy-missing-root policy-render-lib \
                   quota-paused wall-clock resume-in-place resume-cap lock-lost success-handoff lock-lost-before-push \
                   pr-open-once-fails pr-open-twice-fails budget-override strikes-exhausted flail desk-marker \
                   review-unavailable anything-else argv resume lapsed-range no-transcript once governor dry-run guards \
                   fakes bwrap-shim rebase-clean rebase-conflict rebase-ineligible rebase-none rebase-gated \
-                  rebase-survives rebase-malformed-line attest-error attest-second-ticket}; do
+                  rebase-survives rebase-malformed-line attest-error attest-second-ticket \
+                  secret-forms secret-partial secret-scan-error secret-clean reason-closed-list}; do
   run_case "$c"
 done
 [ "$FAILED" = 0 ]
