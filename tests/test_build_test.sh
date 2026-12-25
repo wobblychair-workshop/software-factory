@@ -19,6 +19,7 @@ setup() {
   # shellcheck disable=SC2064  # expand now: WORLD is per case
   trap "rm -rf '$WORLD'" EXIT
   CWD="$WORLD/cwd"; mkdir -p "$CWD"
+  unset GATE_BASE GATE_HEAD   # CI's build-test job exports them to this suite too
 }
 # gatecfg <file> <build> <test>: a config whose fleet.gate holds the two strings
 gatecfg() { jq -n --arg b "$2" --arg t "$3" '{fleet: {gate: {build: $b, test: $t}}}' >"$1"; }
@@ -142,6 +143,28 @@ case_gates_yml() {
   check "  gates.yml checks 'version: \$PIN'" has "$pip" "'version: ${pin}'"
 }
 
+case_secret_patterns() {  # ADR-0009: the forms of keys and tokens, in every commit of GATE_BASE..GATE_HEAD
+  setup
+  export GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=n GIT_AUTHOR_EMAIL=n@fake GIT_COMMITTER_NAME=n GIT_COMMITTER_EMAIL=n@fake
+  export HOME="$WORLD/no-home"   # no login here, as on the runner
+  local g=(git -C "$CWD") tok base
+  tok="ghp""_$(head -c 200 /dev/urandom | base64 -w0 | tr -d '+/=' | cut -c1-36)"
+  gatecfg "$WORLD/c.json" true "touch '$WORLD/marker'"
+  "${g[@]}" init -q -b main; "${g[@]}" commit -q --allow-empty -m base; base="$("${g[@]}" rev-parse HEAD)"
+  echo 'echo hello' >"$CWD/a.sh"; "${g[@]}" add a.sh; "${g[@]}" commit -q -m ordinary
+  GATE_BASE="$base" GATE_HEAD=HEAD bt --config "$WORLD/c.json" </dev/null
+  check "an ordinary range: exit 0, searched, the gates ran" eval '[ "$RC" = 0 ] && has "$ERR" "secret-scan passed" && [ -e "$WORLD/marker" ]'
+  rm "$WORLD/marker"
+  echo "T=$tok" >"$CWD/a.sh"; "${g[@]}" commit -qam leak; echo 'echo hello' >"$CWD/a.sh"; "${g[@]}" commit -qam gone
+  GATE_BASE="$base" GATE_HEAD=HEAD bt --config "$WORLD/c.json" </dev/null
+  check "a token in an older commit of the range: exit 2, before any gate ran" eval '[ "$RC" = 2 ] && [ ! -e "$WORLD/marker" ]'
+  check "  the code is named, the value is not" eval 'has "$ERR" "FAIL: secret-scan: secret-pattern-github" && lacks "$OUT$ERR" "$tok"'
+  GATE_BASE="$base" GATE_HEAD=HEAD bt --config "$WORLD/c.json" --list </dev/null
+  check "  --list searches nothing and says nothing" eq "$RC $ERR" "0 "
+  GATE_BASE="$base" GATE_HEAD=nowhere bt --config "$WORLD/c.json" </dev/null
+  check "a range that cannot be read: exit 1, no gate ran" eval '[ "$RC" = 1 ] && [ ! -e "$WORLD/marker" ] && has "$ERR" "could not search"'
+}
+
 case_node_ci_same_list() {
   setup
   local fleet
@@ -151,7 +174,7 @@ case_node_ci_same_list() {
   check "--list's commands == fleet's (build, test, empty skipped)" eq "$(jq -c 'map(.command)' <<<"$OUT")" "$fleet"
 }
 
-for c in list runs stops-at-first-failure config-errors base-config stdin gates-yml node-ci-same-list; do
+for c in list runs stops-at-first-failure config-errors base-config stdin gates-yml node-ci-same-list secret-patterns; do
   run_case "$c"
 done
 [ "$FAILED" = 0 ]

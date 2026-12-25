@@ -33,7 +33,7 @@
 #   in the cwd's .adlc/config.json → exit 1, reason "preflight" (preflight.mjs:63-64).
 #   Every call (except garbage) leaves the worker branch fleet/<lowercased id> one commit ahead of
 #   where it was (cut from --base the first time) adding $FAKE_FLEET_FILE (default hello.sh) with
-#   $FAKE_FLEET_CONTENT, appends `.worktrees/` to the cwd's .gitignore as fleet does (a dirty tree),
+#   $FAKE_FLEET_CONTENT (mode $FAKE_FLEET_MODE, default 100755), appends `.worktrees/` to the cwd's .gitignore as fleet does (a dirty tree),
 #   keeps strikes across calls in .adlc/fleet-status.json (the resume reconciliation) and writes
 #   $FAKE_FLEET_TRANSCRIPT to .adlc/fleet-logs/<id>.log. The transcript text is also put where real
 #   fleet puts free text (tickets[id].reason, warnings[], results) so a caller that forwards those
@@ -169,7 +169,7 @@ parent="$(git rev-parse -q --verify "$worker" || echo "$base_sha")"
 blob="$(printf '%s\n' "${FAKE_FLEET_CONTENT:-echo hello}" | git hash-object -w --stdin)"
 idx="$(mktemp)"
 GIT_INDEX_FILE="$idx" git read-tree "$parent"
-GIT_INDEX_FILE="$idx" git update-index --add --cacheinfo "100755,$blob,${FAKE_FLEET_FILE:-hello.sh}"
+GIT_INDEX_FILE="$idx" git update-index --add --cacheinfo "${FAKE_FLEET_MODE:-100755},$blob,${FAKE_FLEET_FILE:-hello.sh}"
 tree="$(GIT_INDEX_FILE="$idx" git write-tree)"
 rm -f "$idx"
 wsha="$(git commit-tree "$tree" -p "$parent" -m "feat($id): fleet worker build")"

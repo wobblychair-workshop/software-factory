@@ -14,8 +14,14 @@
 # its repo-command sandbox with a scrubbed env (lib/env-scrub.mjs repoCommandEnv); CI keeps the
 # runner's env, which is where the pinned tools are (gates.yml).
 #
+# Before them, when GATE_BASE and GATE_HEAD are set (the job sets both and has the whole history), the known
+# forms of keys and tokens are looked for in every commit of that range: secret-scan.sh --patterns-only, the
+# copy beside this script. The node has searched for more before its push (ADR-0009); this is for a pull
+# request that no node made. A hit names a code and a git object, never the value.
+#
 # --list prints the command list as one JSON array of {key, command, argv} and runs nothing.
-# Exit 0 every gate passed (or --list), 2 a gate command failed, 1 the config is unusable: missing,
+# Exit 0 every gate passed (or --list), 2 a gate command failed or a pattern was found, 1 the search could not
+# look, or the config is unusable: missing,
 # not JSON, a gate value that is not a string, or no build and no test command (fleet's preflight
 # refuses that config too, lib/preflight.mjs:63-64, so CI never passes a gate fleet would not run).
 set -euo pipefail
@@ -23,7 +29,7 @@ PROG=build-test
 # shellcheck source=factory/bin/lib/common.sh
 . "$(dirname "$0")/lib/common.sh"
 
-usage() { sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 1; }
+usage() { sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 1; }
 
 cfg="$FACTORY_ROOT/.adlc/config.json" list=0
 while [ $# -gt 0 ]; do
@@ -49,6 +55,15 @@ LIST="$(jq -c '[("build", "test") as $k | (.fleet.gate // {})[$k] // "" | select
   die "$cfg has no fleet.gate.build or fleet.gate.test: fleet refuses an ungated run (preflight.mjs:63-64), and so does CI"
 
 if [ "$list" = 1 ]; then printf '%s\n' "$LIST"; exit 0; fi
+
+if [ -n "${GATE_BASE:-}" ] && [ -n "${GATE_HEAD:-}" ]; then
+  rc=0; code="$("$(dirname "$0")/secret-scan.sh" --patterns-only --base "$GATE_BASE" --head "$GATE_HEAD")" || rc=$?
+  case "$rc" in
+    0) echo "build-test: secret-scan passed" >&2 ;;
+    2) echo "build-test: FAIL: secret-scan: $code" >&2; exit 2 ;;
+    *) die "secret-scan could not search $GATE_BASE..$GATE_HEAD" ;;
+  esac
+fi
 
 # By index, never through a `while read` pipe: a gate command must not inherit the list as stdin,
 # and a command is passed byte for byte (no @tsv escaping).

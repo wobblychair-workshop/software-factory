@@ -6,10 +6,16 @@
 # reason codes, counts, ids, adapter names and shas only. Free text from fleet (tickets[].reason,
 # warnings, results), tamperguard (findings[].detail) or the ticket (title, body) never reaches them.
 
-# run_code <string>: the string when it reads as a reason code, else `unrecognized`. fleet's reason
-# set is closed, but a value the loop forwards is checked here anyway, so a fleet that one day put
-# text in `reason` could not carry it into a comment.
-run_code() { if [[ "${1:-}" =~ ^[a-z][a-z0-9-]{0,47}$ ]]; then printf '%s\n' "$1"; else echo unrecognized; fi; }
+# run_code <string>: the string when it is one of fleet 1.12.0's own reasons, else `unrecognized`. The list is
+# closed on purpose (ADR-0009): the reason goes into a comment, and "every word of small letters" would also
+# let through an account's UUID. A re-pin of fleet reads its reasons again.
+run_code() {
+  case "${1:-}" in
+    quota-paused|lock-held|wall-clock|strikes-exhausted|ticket-blocked|flail|review-unavailable|mirror-fetch-failed|\
+    quarantined|pr-open-failed|preflight|resume-refused|dispatch-refused|pipeline-error) printf '%s\n' "$1" ;;
+    *) echo unrecognized ;;
+  esac
+}
 
 # run_id_safe <string>: an id (fleet run id, ticket id) the loop may print, else `unknown`.
 run_id_safe() { if [[ "${1:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$ ]]; then printf '%s\n' "$1"; else echo unknown; fi; }
