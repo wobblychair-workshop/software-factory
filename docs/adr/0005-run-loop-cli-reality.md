@@ -350,8 +350,8 @@ factory-step2-followups-v1 asked for. The measurements are in specs/factory-step
    version is not the pin.
 5. **`make test` cannot pass in that plane yet.** Every suite uses `/dev/null` and `mktemp`; with
    `/dev`, `/proc` and `/tmp` added, 13 of 20 suites still fail, because awk resolves through
-   `/etc/alternatives`. The shim may add only read-only system roots (I12), so this row does not widen
-   it. The choice is the owner's (HANDOFF Q1 of specs/factory-step3-v1). Until then a real ticket fails its
+   `/etc/alternatives`. The only mounts the shim may add are read-only system roots (I12), so this row
+   does not widen it. The choice is the owner's (HANDOFF Q1 of specs/factory-step3-v1). Until then a real ticket fails its
    test gate on a node, and CI runs the same list on a runner, where it passes.
 
 ## Amendment 2026-10-26: T25, the claim across an open PR

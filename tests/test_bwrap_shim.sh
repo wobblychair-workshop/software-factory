@@ -4,7 +4,8 @@
 # capture.sh in that directory), three host layouts under FACTORY_SHIM_ROOT (merged usr, a classic
 # /bin directory, a box with none of the paths) and a recording stand-in for the real bwrap.
 # Acceptance 1 (I12 on every shape and layout), 2 (idempotence), 3 (the version gate); plus the
-# exact insertions, the real-bwrap lookup, and the argv the shim leaves alone.
+# exact insertions, a PID namespace for every room (ADR-0006's amendment), the real-bwrap lookup, and
+# the argv the shim leaves alone.
 set -euo pipefail
 # shellcheck source=tests/fakes/lib.sh
 . "$(dirname "$0")/fakes/lib.sh"
@@ -37,6 +38,7 @@ JQ_DEFS='
                  "--bind-data", "--file", "--tmpfs", "--dir", "--dev", "--mqueue", "--proc"))] | sort;
   def net: [ops[] | select(.[0] | IN("--unshare-net", "--share-net", "--unshare-all"))] | sort;
   def ns: [ops[] | select(.[0] | test("^--(unshare-|share-net$|userns|pidns|disable-userns|assert-userns-disabled)"))] | sort;
+  def pidns: any(ops[]; .[0] | IN("--unshare-pid", "--unshare-all"));
 '
 
 roots() {  # three host layouts under $WORLD/root-*
@@ -79,13 +81,15 @@ i12() {  # i12 <in> <out>: the I12 verdict, "ok" or the first broken clause
   jq -rn --argjson in "$1" --argjson out "$2" "$JQ_DEFS"'
     (($out | length) - ($in | length)) as $n
     | ($out[0:$n]) as $ins
+    | (if $in | pidns then [] else [["--unshare-pid"]] end) as $pid
     | if $n < 0 or $out[$n:] != $in then "fleet argv dropped or moved"
-      elif ($n % 3) != 0 or ($ins | ops | map(length) | add // 0) != $n then "insertion is not whole triples"
-      elif any($ins | ops[]; .[0] | IN("--ro-bind", "--symlink") | not) then "an insertion other than --ro-bind/--symlink"
+      elif any($ins | ops[]; length != arity[.[0]] + 1) then "insertion is not whole options"
+      elif any($ins | ops[]; .[0] | IN("--ro-bind", "--symlink", "--unshare-pid") | not) then "an insertion other than --ro-bind/--symlink/--unshare-pid"
       elif any($ins | ops[]; .[0] == "--ro-bind" and .[1] != .[2]) then "a --ro-bind that moves a path"
       elif ($in | writes) != ($out | writes) then "write mounts differ"
       elif ($in | net) != ($out | net) then "network flags differ"
-      elif ($in | ns) != ($out | ns) then "namespace flags differ"
+      elif ($out | pidns | not) then "a room without a PID namespace"
+      elif (($in | ns) + $pid | sort) != ($out | ns) then "namespace flags differ"
       else "ok" end'
 }
 inserted() { jq -c --argjson in "$1" '.[0:(length - ($in | length))]' <<<"$2"; }
@@ -114,46 +118,73 @@ case_i12() {
       in="$(args_of "$s")"
       out="$(shim_argv "$l" 1.12.0 "$in")"
       v="$(i12 "$in" "$out")"
-      check "I12 $s on a $l host: only --ro-bind/--symlink prepended; writes, net, namespaces equal" eq "$v" ok
+      check "I12 $s on a $l host: only read-only roots and a missing --unshare-pid prepended; writes, net, other namespaces equal" eq "$v" ok
     done
   done
   # the checker itself catches each broken clause
   in="$(args_of canary)"
   check "  checker: a dropped fleet argument" eq "$(i12 "$in" "$(jq -c 'del(.[0])' <<<"$in")")" "fleet argv dropped or moved"
-  check "  checker: a writable bind" eq "$(i12 "$in" "$(jq -c '["--bind", "/usr", "/usr"] + .' <<<"$in")")" "an insertion other than --ro-bind/--symlink"
-  check "  checker: a network flag" eq "$(i12 "$in" "$(jq -c '["--share-net"] + .' <<<"$in")")" "insertion is not whole triples"
+  check "  checker: a writable bind" eq "$(i12 "$in" "$(jq -c '["--bind", "/usr", "/usr"] + .' <<<"$in")")" "an insertion other than --ro-bind/--symlink/--unshare-pid"
+  check "  checker: a network flag" eq "$(i12 "$in" "$(jq -c '["--share-net"] + .' <<<"$in")")" "an insertion other than --ro-bind/--symlink/--unshare-pid"
+  check "  checker: half an option" eq "$(i12 "$in" "$(jq -c '["--ro-bind", "/usr"] + .' <<<"$in")")" "insertion is not whole options"
+  check "  checker: no PID namespace" eq "$(i12 "$in" "$in")" "a room without a PID namespace"
+  check "  checker: a second PID flag where fleet has one" \
+    eq "$(i12 "$(args_of bounded-model)" "$(args_of bounded-model | jq -c '["--unshare-pid"] + .')")" "namespace flags differ"
   check "  checker: --ro-bind that moves a path" eq "$(i12 "$in" "$(jq -c '["--ro-bind", "/", "/usr"] + .' <<<"$in")")" "a --ro-bind that moves a path"
   check "  checker: a reordered fleet argv" eq "$(i12 "$in" "$(jq -c '.[1:2] + .[0:1] + .[2:]' <<<"$in")")" "fleet argv dropped or moved"
 }
 
 case_inserts() {
   setup
-  check "canary, merged usr: /usr bound, /bin /sbin /lib /lib64 as symlinks, the /etc files bound" \
+  check "canary, merged usr: a PID namespace, /usr bound, /bin /sbin /lib /lib64 as symlinks, the /etc files bound" \
     eq "$(inserted "$(args_of canary)" "$(shim_argv merged 1.12.0 "$(args_of canary)")")" \
-       '["--ro-bind","/usr","/usr","--symlink","usr/bin","/bin","--symlink","usr/sbin","/sbin","--symlink","usr/lib","/lib","--symlink","usr/lib64","/lib64","--ro-bind","/etc/ssl","/etc/ssl","--ro-bind","/etc/resolv.conf","/etc/resolv.conf","--ro-bind","/etc/hosts","/etc/hosts"]'
+       '["--unshare-pid","--ro-bind","/usr","/usr","--symlink","usr/bin","/bin","--symlink","usr/sbin","/sbin","--symlink","usr/lib","/lib","--symlink","usr/lib64","/lib64","--ro-bind","/etc/ssl","/etc/ssl","--ro-bind","/etc/resolv.conf","/etc/resolv.conf","--ro-bind","/etc/hosts","/etc/hosts"]'
   check "  the symlinked /etc/resolv.conf is bound through, never re-made as a symlink" \
-    eq "$(shim_argv merged 1.12.0 "$(args_of canary)" | jq -c '[index("/etc/resolv.conf"), .[index("/etc/resolv.conf") - 1]]')" '[19,"--ro-bind"]'
-  check "repo-command, merged usr: the same nine paths" \
-    eq "$(inserted "$(args_of repo-command)" "$(shim_argv merged 1.12.0 "$(args_of repo-command)")" | jq -c '[.[range(2; length; 3)]]')" \
+    eq "$(shim_argv merged 1.12.0 "$(args_of canary)" | jq -c '[index("/etc/resolv.conf"), .[index("/etc/resolv.conf") - 1]]')" '[20,"--ro-bind"]'
+  check "repo-command, merged usr: the same eight paths" \
+    eq "$(inserted "$(args_of repo-command)" "$(shim_argv merged 1.12.0 "$(args_of repo-command)")" | jq -c '.[1:] | [.[range(2; length; 3)]]')" \
        '["/usr","/bin","/sbin","/lib","/lib64","/etc/ssl","/etc/resolv.conf","/etc/hosts"]'
   check "bounded-model, merged usr: only /bin and /sbin (fleet already binds its SYSTEM_ROOTS)" \
     eq "$(inserted "$(args_of bounded-model)" "$(shim_argv merged 1.12.0 "$(args_of bounded-model)")")" \
        '["--symlink","usr/bin","/bin","--symlink","usr/sbin","/sbin"]'
-  check "host-read: nothing (it binds / already)" \
-    eq "$(shim_argv merged 1.12.0 "$(args_of host-read)")" "$(args_of host-read)"
+  check "host-read: no path (it binds / already), only the PID namespace" \
+    eq "$(shim_argv merged 1.12.0 "$(args_of host-read)")" "$(args_of host-read | jq -c '["--unshare-pid"] + .')"
   check "canary, classic /bin directory: /usr, /lib and the /etc files bound; /bin /sbin are not system roots" \
-    eq "$(inserted "$(args_of canary)" "$(shim_argv classic 1.12.0 "$(args_of canary)")" | jq -c '[.[range(2; length; 3)]]')" \
+    eq "$(inserted "$(args_of canary)" "$(shim_argv classic 1.12.0 "$(args_of canary)")" | jq -c '.[1:] | [.[range(2; length; 3)]]')" \
        '["/usr","/lib","/etc/ssl","/etc/resolv.conf","/etc/hosts"]'
-  check "canary, a box with none of the paths: nothing" eq "$(shim_argv bare 1.12.0 "$(args_of canary)")" "$(args_of canary)"
+  check "canary, a box with none of the paths: only the PID namespace" \
+    eq "$(shim_argv bare 1.12.0 "$(args_of canary)")" "$(args_of canary | jq -c '["--unshare-pid"] + .')"
   rm "$WORLD/root-merged/run/resolv.conf"
   check "a dangling /etc/resolv.conf is skipped" \
     eq "$(shim_argv merged 1.12.0 "$(args_of canary)" | jq 'index("/etc/resolv.conf")')" null
   check "a path fleet mounts itself is skipped (trailing slash and doubled slashes are the same path)" \
     eq "$(shim_argv merged 1.12.0 '["--tmpfs", "//etc//ssl/", "--", "true"]' | jq -c '[.[] | select(test("etc"))]')" \
        '["/etc/hosts","/etc/hosts","//etc//ssl/"]'
-  check "  so is everything when fleet binds /" eq "$(shim_argv merged 1.12.0 '["--bind", "/", "/", "true"]')" '["--bind","/","/","true"]'
-  check "an argv with no -- (the command is the first non-option) still gets the binds" \
-    eq "$(shim_argv merged 1.12.0 '["--unshare-net", "/bin/sh", "-c", "--tmpfs /usr"]' | jq -c '.[0:3]')" '["--ro-bind","/usr","/usr"]'
+  check "  so is every path when fleet binds /" eq "$(shim_argv merged 1.12.0 '["--bind", "/", "/", "true"]')" '["--unshare-pid","--bind","/","/","true"]'
+  check "an argv with no -- (the command is the first non-option) still gets the flag and the binds" \
+    eq "$(shim_argv merged 1.12.0 '["--unshare-net", "/bin/sh", "-c", "--tmpfs /usr"]' | jq -c '.[0:4]')" '["--unshare-pid","--ro-bind","/usr","/usr"]'
+}
+
+# A room without a PID namespace of its own can signal every process of the user outside it. Fleet gives
+# one to the bounded model plane only; the shim adds it to the others (ADR-0006, amendment).
+case_pid_namespace() {
+  setup
+  local s l n
+  for l in merged classic bare; do
+    for s in $SHAPES; do
+      check "$s on a $l host: exactly one --unshare-pid, before the command" \
+        eq "$(shim_argv "$l" 1.12.0 "$(args_of "$s")" | jq -c '.[0:index("--")] | [.[] | select(. == "--unshare-pid")] | length')" 1
+    done
+  done
+  count() { shim_argv bare 1.12.0 "$1" | jq -c '[.[] | select(. == "--unshare-pid")] | length'; }
+  for n in '["--unshare-all", "--", "true"]' '["--unshare-all", "--ro-bind", "/", "/", "true"]'; do
+    check "--unshare-all holds one already, nothing added: $n" eq "$(count "$n")" 0
+  done
+  check "--unshare-pid behind other options is seen" eq "$(count '["--ro-bind", "/", "/", "--unshare-pid", "--", "true"]')" 1
+  check "the word in the command, or as another option's value, is not the flag" \
+    eq "$(count '["--", "echo", "--unshare-pid"]') $(count '["--setenv", "X", "--unshare-pid", "--", "true"]')" "2 2"
+  check "--pidns joins a namespace that is there already: a new one is asked for all the same" \
+    eq "$(count '["--pidns", "3", "--", "true"]')" 1
 }
 
 case_idempotent() {
@@ -221,8 +252,8 @@ case_left_alone() {
   check "  an option bwrap 0.9.0 lacks is named on stderr" \
     eq "$(shim_argv merged 1.12.0 '["--overlay-src", "/x", "--", "true"]' 2>&1 >/dev/null)" \
        "bwrap-shim: unknown bwrap option --overlay-src; argv passed through unchanged"
-  check "no argument: the binds alone (the real bwrap then prints its usage)" \
-    eq "$(shim_argv merged 1.12.0 '[]' | jq length)" 24
+  check "no argument: the flag and the binds alone (the real bwrap then prints its usage)" \
+    eq "$(shim_argv merged 1.12.0 '[]' | jq length)" 25
 }
 
 case_probe() {
@@ -242,7 +273,7 @@ case_probe() {
 }
 
 cd "$REPO_ROOT"
-for c in fixtures i12 inserts idempotent version-gate exec left-alone probe; do
+for c in fixtures i12 inserts pid-namespace idempotent version-gate exec left-alone probe; do
   run_case "$c"
 done
 [ "$FAILED" = 0 ]
