@@ -262,7 +262,7 @@ case_never_delete_foreign_lock() {
 
   local tip junk
   tip="$(fakegh_ref refs/heads/nodes)"
-  junk="$(printf 'not a lock' | git -C "$FAKE_GH_GIT" commit-tree "$tip^{tree}" -p "$tip")"
+  junk="$(_fakegh_commit "$tip^{tree}" "$T0" 'not a lock' "$tip")"   # the harness's made-up git identity
   git -C "$FAKE_GH_GIT" update-ref refs/locks/issue-8 "$junk"
   rc=0; "$BIN/release.sh" 8 --apply --handle alpha >/dev/null 2>&1 || rc=$?
   check "a lock with no readable holder is refused too" eq "$rc:$(fakegh_ref refs/locks/issue-8)" "2:$junk"
