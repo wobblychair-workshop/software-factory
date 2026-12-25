@@ -24,10 +24,10 @@ sim:
 # downloads nothing and needs no /dev/null: fleet 1.12.0 runs it with no network, and its bwrap
 # repo-command plane binds only the worktree and the system roots (no /dev, /proc, /tmp or $HOME;
 # measured, records/TB5.md). shellcheck is $SHELLCHECK, else the one on PATH, and is required: a lint
-# that skips itself is a false green. On a node it must sit under a system root for fleet's sandbox to
-# see it (join.sh refuses otherwise); CI installs the pinned shellcheck-py (gates.yml build-test).
+# that skips itself is a false green. On a node it must sit under a system root, or be one
+# program that the bwrap shim can bind (ADR-0006; join.sh refuses otherwise); CI installs the pinned shellcheck-py (gates.yml build-test).
 # actionlint ($ACTIONLINT, else PATH) is required the same way (ci:G18; specs/factory-step3-v1 TB10): CI
-# installs the pinned actionlint-py, and join.sh refuses a node whose actionlint is outside the system roots.
+# installs the pinned actionlint-py, and join.sh asks the same of a node's actionlint.
 lint:
 	@set -e; SC="$${SHELLCHECK:-$$(command -v shellcheck || true)}"; \
 	[ -n "$$SC" ] || { echo "lint: shellcheck not found: install it (join.sh prints how), or set SHELLCHECK" >&2; exit 1; }; \

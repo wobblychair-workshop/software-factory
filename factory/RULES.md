@@ -25,7 +25,7 @@ real scope failure), it comments the reason with the needs-desk marker
 (`factory/bin/lib/desk-marker.sh`), then labels the Issue `needs-desk` and removes `ready`. The
 mirror keeps that `needs-desk` until the store's state for the ticket changes: a desk edit (a new
 ticket hash) or a new claim cycle (a claim comment after the marker). Only markers and claims by
-the repo owner, org members and collaborators count. A `needs-desk` without the marker is
+the repo owner, org members, collaborators and the workshop's GitHub bot count. A `needs-desk` without the marker is
 recomputed from the store as before. To send the ticket back to the queue, fix it at the desk.
 
 ## Every ticket declares a rail (the desk's ticket convention)

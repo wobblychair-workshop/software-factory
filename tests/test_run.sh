@@ -748,7 +748,7 @@ case_desk_marker() {
   # The real claim.sh's claim comment is what the mirror counts as a new claim cycle.
   check "  claim.sh's claim comment reads as a claim (DESK_CLAIM_RE)" \
     eq "$(jq -c --arg desk_re "$DESK_MARKER_RE" --arg claim_re "$DESK_CLAIM_RE" --argjson desk_trusted "$DESK_TRUSTED" \
-            "$DESK_JQ"'[.issues[0].comments[0] | . + {authorAssociation: "COLLABORATOR"} | desk_event]' "$FAKE_GH_ISSUES")" '[{"kind":"claim"}]'
+            "$DESK_JQ"'[.issues[0].comments[0] | . + {author_association: "COLLABORATOR"} | desk_event]' "$FAKE_GH_ISSUES")" '[{"kind":"claim"}]'
   # An Issue from a mirror that wrote no Ticket-Hash line: the marker says unknown, so the mirror
   # recomputes that label rather than hold it.
   run_setup
@@ -823,9 +823,9 @@ case_argv() {
   loop --once
   local wt ps
   wt="$(cd "$WORLD/clone" && pwd -P)/.worktrees/T-run"
-  check "ralon: run -C <worktree> -- env PATH=<shim dir>:<PATH> <fleet> run …" \
+  check "ralon: run -C <worktree> -- env PATH=<shim dir>:<reviewer's room>:<PATH> <fleet> run …" \
     eq "$(jq -c '.[0:7]' "$FAKE_RALON_LOG")" "$(jq -cn --arg wt "$wt" --arg f "$FAKES_DIR/fleet" \
-         --arg p "PATH=$FACTORY_HOME/run/bwrap-shim/slot-1:$PATH" '["run", "-C", $wt, "--", "env", $p, $f]')"
+         --arg p "PATH=$FACTORY_HOME/run/bwrap-shim/slot-1:$FACTORY_HOME/run/review-room/slot-1:$PATH" '["run", "-C", $wt, "--", "env", $p, $f]')"
   check "  the rest of ralon's argv is fleet's" eq "$(jq -c '.[7:]' "$FAKE_RALON_LOG")" "$(jq -c .argv "$FAKE_FLEET_LOG")"
   check "fleet runs in the worktree" eq "$(jq -r .cwd "$FAKE_FLEET_LOG")" "$wt"
   check "fleet's argv: ADR-0005's real flags, in order" \
@@ -1071,14 +1071,22 @@ shim_world() {  # run_setup + a recording `npx` (the PATH and bwrap fleet sees, 
     "$WORLD" "$WORLD" "$FAKES_DIR" >"$WORLD/bin/npx"
   printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$PATH" >"%s/ralon.path"\nexec "%s/ralon" "$@"\n' "$WORLD" "$FAKES_DIR" >"$WORLD/bin/ralon"
   chmod +x "$WORLD/bin/npx" "$WORLD/bin/ralon"
-  SHIM_DIR="$FACTORY_HOME/run/bwrap-shim/slot-1"
+  SHIM_DIR="$FACTORY_HOME/run/bwrap-shim/slot-1" REVIEW_DIR="$FACTORY_HOME/run/review-room/slot-1"
+}
+review_dir_is() {  # review_dir_is <what>: the reviewer that fleet finds first is the room (ADR-0010)
+  check "  $1: fleet finds the reviewer's room first" \
+    eq "$(PATH="$(command cat "$WORLD/fleet.path")" command -v adversarial-review) $(readlink -f "$REVIEW_DIR/adversarial-review")" \
+       "$REVIEW_DIR/adversarial-review $BIN/lib/review-room"
+  check "  $1: the clone's folder beside it, and nothing else" \
+    eq "$(command cat "$REVIEW_DIR/clone") $(ls "$REVIEW_DIR" | tr '\n' ' ')" "$(cd "$WORLD/clone" && pwd -P) adversarial-review clone "
 }
 case_bwrap_shim() {
   shim_world
   export FACTORY_FLEET="$WORLD/bin/npx -y @adlc/cli@1.12.0 fleet"
   loop --once
   check "pin 1.12.0 (read from @adlc/cli@1.12.0 in the fleet command): the loop ran fleet" eq "$RC $(field .outcome)" "0 built"
-  check "  fleet's PATH: the shim directory first, then the node's PATH unchanged" eq "$(command cat "$WORLD/fleet.path")" "$SHIM_DIR:$PATH"
+  check "  fleet's PATH: the shim's folder, the reviewer's room, then the node's PATH unchanged" eq "$(command cat "$WORLD/fleet.path")" "$SHIM_DIR:$REVIEW_DIR:$PATH"
+  review_dir_is "pin 1.12.0"
   check "  fleet finds bwrap there: a link to factory/bin/lib/bwrap-shim" \
     eq "$(command cat "$WORLD/fleet.bwrap") $(readlink -f "$SHIM_DIR/bwrap")" "$SHIM_DIR/bwrap $BIN/lib/bwrap-shim"
   check "  the pin beside it is 1.12.0" eq "$(command cat "$SHIM_DIR/fleet-pin")" 1.12.0
@@ -1095,8 +1103,8 @@ case_bwrap_shim() {
     export FACTORY_FLEET="$WORLD/bin/npx -y @adlc/cli@$p fleet"
     loop --once
     check "pin $p: the loop ran fleet" eq "$RC $(field .outcome)" "0 built"
-    check "  fleet's PATH is the node's, no shim" eq "$(command cat "$WORLD/fleet.path")" "$PATH"
-    check "  ralon runs fleet directly (no env)" eq "$(jq -r '.[4]' "$FAKE_RALON_LOG")" "$WORLD/bin/npx"
+    check "  fleet's PATH: the reviewer's room and the node's, no shim" eq "$(command cat "$WORLD/fleet.path")" "$REVIEW_DIR:$PATH"
+    review_dir_is "pin $p"
     check "  the stale shim directory is gone" test ! -e "$SHIM_DIR"
     check "  the ledger line says the shim was off" eq "$(field .bwrap_shim)" false
   done
@@ -1105,7 +1113,7 @@ case_bwrap_shim() {
   export FACTORY_FLEET="$FAKES_DIR/fleet" FACTORY_FLEET_PIN=1.12.1
   loop --once
   check "FACTORY_FLEET_PIN 1.12.1 with a fleet command that names no version: no shim" \
-    eq "$(field .bwrap_shim) $(jq -r '.[4]' "$FAKE_RALON_LOG")" "false $FAKES_DIR/fleet"
+    eq "$(field .bwrap_shim) $(jq -r '.[6]' "$FAKE_RALON_LOG")" "false $FAKES_DIR/fleet"
   shim_world
   export FACTORY_FLEET="$FAKES_DIR/fleet"
   loop --once

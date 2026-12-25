@@ -192,9 +192,10 @@ case_one_comment() {
   finish="$(iso "$((T0 + minutes * 60))")"
   check "claimed #4 with the manifest's handle and slots" eq "$(jq -c '[.claimed, .handle, .slots, .announced]' <<<"$out")" '[4,"alpha",3,true]'
   check "expected finish = claimed_at + the weight's wall clock (budget.json)" eq "$(jq -r .expected_finish <<<"$out")" "$finish"
-  check "exactly one issue edit, with exactly the spec's arguments" \
+  check "two issue edits: the label first, then the assignee in a call of its own" \
     eq "$(jq -c 'select(.[0] == "issue" and .[1] == "edit")' "$FAKE_GH_LOG")" \
-       '["issue","edit","4","--repo","test/repo","--add-assignee","@me","--add-label","in-progress"]'
+       '["issue","edit","4","--repo","test/repo","--add-label","in-progress"]
+["issue","edit","4","--repo","test/repo","--add-assignee","@me"]'
   check "exactly one comment call" eq "$(fakegh_calls '.[0] == "issue" and .[1] == "comment"')" 1
   check "assigned to @me, in-progress added, no label removed" \
     eq "$(jq -c '.issues[0] | [[.assignees[].login], (.labels | map(.name) | sort)]' "$FAKE_GH_ISSUES")" \
@@ -207,6 +208,23 @@ case_one_comment() {
   FACTORY_HANDLE=alpha "$BIN/heartbeat.sh" 4 --apply >/dev/null
   FACTORY_HANDLE=alpha "$BIN/release.sh" 4 --apply >/dev/null
   check "heartbeat and release add no comment: still exactly one" eq "$(jq '.issues[0].comments | length' "$FAKE_GH_ISSUES")" 1
+}
+
+# ---------------------------------------------------------------------------------------------
+case_no_assignee() {   # GitHub answers 404 for a bot as an assignee
+  fakegh_setup
+  export FACTORY_NOW=$T0 FAKE_GH_NOW=$T0
+  fakegh_issue 4 "$((T0 - 5 * H))" "ready,w:light"
+  local out rc=0
+  out="$(FAKE_GH_FAIL='add-assignee' "$BIN/claim.sh" --apply --json --handle alpha --slots 1 2>"$WORLD/err")" || rc=$?
+  check "a refused assignee: claimed and announced all the same" eq "$rc $(jq -c '[.claimed, .announced]' <<<"$out")" "0 [4,true]"
+  check "  the label in-progress is there, and nobody is assigned" \
+    eq "$(jq -c '.issues[0] | [[.assignees[].login], (.labels | map(.name) | sort)]' "$FAKE_GH_ISSUES")" '[[],["in-progress","ready","w:light"]]'
+  check "  one comment, and the warning says so" \
+    eq "$(jq '.issues[0].comments | length' "$FAKE_GH_ISSUES") $(grep -c 'could not assign it' "$WORLD/err")" "1 1"
+  fakegh_issue 5 "$((T0 - 5 * H))" "ready,w:light"
+  out="$(FAKE_GH_FAIL='add-label' "$BIN/claim.sh" --apply --json --handle alpha --slots 1 2>/dev/null)"
+  check "a refused label is still not announced" eq "$(jq -c '[.claimed, .announced]' <<<"$out")" "[5,false]"
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -372,7 +390,7 @@ case_ticket_prefix_boundary() {
 }
 
 echo "test_claim"
-for c in fake-gh-semantics skips-locked cas-422-moves-on one-comment heartbeat-and-stale never-delete-foreign-lock \
+for c in fake-gh-semantics skips-locked cas-422-moves-on one-comment no-assignee heartbeat-and-stale never-delete-foreign-lock \
          open-pr-skipped fork-pr-not-skipped in-review-label-skipped closed-pr-not-skipped ticket-prefix-boundary; do
   run_case "$c"
 done

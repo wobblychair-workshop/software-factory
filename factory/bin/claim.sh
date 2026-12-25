@@ -12,8 +12,8 @@
 # repository's ticket/<id>/* for the Issue's `Ticket: <id>` (the PR is the claim once run.sh opens
 # it, ticket T25; the mirror drops `ready` for it, and this covers the hour before). On --apply it
 # POSTs the lock ref; on 422 or any other error it moves to the next Issue, never retrying the same
-# one. On success it assigns @me, adds `in-progress` and writes the one claim comment. One claim per
-# run (one run loop per slot).
+# one. On success it adds `in-progress`, assigns @me where GitHub allows it (it takes no bot as an
+# assignee) and writes the one claim comment. One claim per run (one run loop per slot).
 # Nothing claimable, or losing every race, is not an error: exit 0 with "claimed": null. Exit 1
 # when every attempt failed for a reason other than 422 (GitHub unreachable, nodes branch missing).
 #
@@ -113,7 +113,7 @@ emit() {  # emit <claimed|null> <attempts-json> <extra-json>
               (if (.candidates | length) > 0 then "would claim #\(.candidates[0].number) (first unlocked; --apply to claim)"
                else "nothing claimable" end)
             elif .claimed then "claimed #\(.claimed): \(.ref) -> \(.sha), expected finish \(.expected_finish)"
-                 + (if .announced then "" else " (assign/label/comment FAILED; lock held)" end)
+                 + (if .announced then "" else " (label/comment FAILED; lock held)" end)
             else "nothing claimed" end)' <<<"$out"
   fi
 }
@@ -142,8 +142,11 @@ while read -r n weight <&3; do
   finish="$(epoch_to_iso "$((NOW + minutes * 60))")"
   body="Claimed by node \`$NODE_HANDLE\`: fleet run \`$run_id\`, $NODE_SLOTS slot(s), expected finish $finish (w:$weight, ${minutes} min wall clock). Lock \`$ref\` at \`$sha\`."
   announced=true
-  gh issue edit "$n" --repo "$REPO" --add-assignee @me --add-label in-progress >/dev/null ||
-    { warn "claimed #$n but could not assign/label it"; announced=false; }
+  gh issue edit "$n" --repo "$REPO" --add-label in-progress >/dev/null ||
+    { warn "claimed #$n but could not label it"; announced=false; }
+  # In a call of its own: GitHub takes no bot as an assignee, and one refused field loses the whole edit.
+  gh issue edit "$n" --repo "$REPO" --add-assignee @me >/dev/null ||
+    warn "claimed #$n but could not assign it; the comment names the node"
   gh issue comment "$n" --repo "$REPO" --body "$body" >/dev/null ||
     { warn "claimed #$n but could not comment on it"; announced=false; }
   emit "$n" "$attempts" "$(jq -cn --arg ref "$ref" --arg sha "$sha" --arg run "$run_id" \

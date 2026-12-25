@@ -27,6 +27,8 @@
 #                  and, for a room that opens in a worktree of the clone named beside this link
 #                  (`clone`), the list of paths that worktree's commit changes, read-only at
 #                  /run/factory/changed-paths: factory/test.sh reads it (ADR-0008);
+#                  and shellcheck and actionlint, which `make lint` needs, read-only at the place where
+#                  PATH finds them, when they are programs outside the system roots (ADR-0006, amendment);
 #                  then execs the real bwrap with those arguments followed by fleet's, untouched.
 #   any other pin  execs the real bwrap with fleet's argv unchanged. So does an argv the shim cannot
 #   (or none)      read: --help, --version, --args FD, or an option bwrap 0.9.0 does not have.
@@ -39,6 +41,8 @@
 #
 # Invoked as bwrap-shim (tests and probe.sh), it never execs anything:
 #   bwrap-shim argv <pin> [bwrap args...]  one JSON array: the arguments the real bwrap would get
+#   bwrap-shim tool <pin> <name>           the path of a tool that a room gets this way; exit 1 when it
+#                                          gets none (it is in the system roots, absent or no program)
 #   bwrap-shim probe                       one JSON object: the real bwrap (or null), each host path
 #                                          with what the shim inserts for it, merged_usr, ready
 # FACTORY_SHIM_ROOT (tests only) is prefixed to every host path the shim inspects; the arguments it
@@ -52,6 +56,7 @@ MERGED=" /bin /sbin /lib /lib64 "
 SYSTEM_ROOTS=" /usr /lib /lib64 /etc/ssl /etc/resolv.conf /etc/hosts /etc/alternatives "
 PRIVATE=(--dev /dev --proc /proc --tmpfs /tmp)
 LIST_AT=/run/factory/changed-paths
+LINT_TOOLS=(shellcheck actionlint)
 
 # Every option of bwrap 0.9.0 (`bwrap --help`) and how many arguments it takes. MOUNTS are the ones
 # that put something at a destination, their last argument.
@@ -149,6 +154,37 @@ changed_list() {  # changed_list <dir of the link>: for a room that opens in a w
   LIST="$out"
 }
 
+in_roots() { case "$1" in "$ROOT"/usr/*|"$ROOT"/lib/*|"$ROOT"/lib64/*) return 0 ;; esac; return 1; }
+TOOL_AT="" TOOL_REAL=""
+lint_tool() {  # lint_tool <name>: sets TOOL_AT and TOOL_REAL; 1 = the room gets no bind for it
+  local d real magic="" first=""
+  local -a dirs=()
+  IFS=: read -r -a dirs <<<"${PATH:-}"
+  for d in ${dirs[@]+"${dirs[@]}"}; do
+    case "$d" in /*) ;; *) continue ;; esac
+    [ -f "$d/$1" ] && [ -x "$d/$1" ] || continue
+    real="$(readlink -f -- "$d/$1")" || continue
+    if in_roots "$(readlink -f -- "$d")/"; then
+      if in_roots "$real"; then return 1; fi   # the room sees this one by itself
+      continue                                 # a link out of the roots: it would dangle in there
+    fi
+    [ -n "$first" ] || { first="$d/$1"; TOOL_REAL="$real"; }
+  done
+  [ -n "$first" ] || return 1
+  # One file is bound, so it must be a program that runs alone: a script would miss its interpreter's files.
+  LC_ALL=C IFS= read -r -n 4 magic 2>/dev/null <"$TOOL_REAL" || return 1
+  [ "$magic" = $'\x7fELF' ] || return 1
+  TOOL_AT="$(norm "$first")"
+}
+covered() {  # covered <path>: fleet mounts something at the path or above it
+  local p="$1"
+  while [ -n "$p" ]; do
+    [ -z "${MOUNTED[$p]:-}" ] || return 0
+    p="${p%/*}"
+  done
+  [ -n "${MOUNTED[/]:-}" ]
+}
+
 OUT=()
 transform() {  # transform <pin> <bwrap args...>: sets OUT
   local pin="$1" p kind rest i
@@ -172,6 +208,11 @@ transform() {  # transform <pin> <bwrap args...>: sets OUT
   if [ -n "$SHIM_LINK_DIR" ] && [ -z "${MOUNTED[/]:-}${MOUNTED[/run]:-}" ]; then
     changed_list "$SHIM_LINK_DIR"
     [ -z "$LIST" ] || ins+=(--ro-bind "$LIST" "$LIST_AT")
+  fi
+  if [ -n "$SHIM_LINK_DIR" ]; then
+    for p in "${LINT_TOOLS[@]}"; do
+      if lint_tool "$p" && ! covered "$TOOL_AT"; then ins+=(--ro-bind "$TOOL_REAL" "$TOOL_AT"); fi
+    done
   fi
   OUT=(${ins[@]+"${ins[@]}"} "$@")
 }
@@ -205,6 +246,10 @@ if [ "$(basename -- "$0")" = bwrap-shim ]; then
       pin="$2"; shift 2
       transform "$pin" "$@"
       json_array ${OUT[@]+"${OUT[@]}"} ;;
+    tool)
+      [ $# = 3 ] || { echo "usage: bwrap-shim tool <pin> <name>" >&2; exit 1; }
+      [ "$2" = "$SHIM_PIN" ] && [[ " ${LINT_TOOLS[*]} " == *" $3 "* ]] && lint_tool "$3" || exit 1
+      printf '%s\n' "$TOOL_AT" ;;
     probe)
       real="$(real_bwrap)" || real=""
       paths='[]'
@@ -222,7 +267,7 @@ if [ "$(basename -- "$0")" = bwrap-shim ]; then
         {fleet_pin: $pin, bwrap: (if $b == "" then null else $b end), paths: $paths,
          merged_usr: any($paths[]; .path == "/bin" and .insert == "symlink"),
          ready: ($b != "" and any($paths[]; .path == "/usr" and .insert == "ro-bind"))}' ;;
-    *) echo "usage: bwrap-shim argv <pin> [bwrap args...] | bwrap-shim probe" >&2; exit 1 ;;
+    *) echo "usage: bwrap-shim argv <pin> [bwrap args...] | tool <pin> <name> | probe" >&2; exit 1 ;;
   esac
   exit 0
 fi

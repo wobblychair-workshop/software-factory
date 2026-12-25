@@ -74,6 +74,8 @@
 #        repo's owner, write for a login in .collaborators not in .removed_collaborators, else read.
 #        GET pulls/<n>/reviews: the entry's reviews in order as REST answers them, {id, user.login, state,
 #        commit_id (the review's commit.oid, else the PR's headRefOid), submitted_at, author_association}.
+#        GET issues/<n>/comments (?per_page=, default 30): the oldest first, {user: {login, type: the
+#        comment's author.type, default User}, author_association (default NONE), body, created_at}.
 #        POST git/trees: top-level blobs from `content` (mode 100644), no base_tree; answers {sha}.
 #        GET/PUT environments/<name>, GET/POST environments/<name>/deployment-branch-policies on the
 #        .environments of FAKE_GH_SETTINGS (see environments()).
@@ -200,6 +202,17 @@ api() {
               submitted_at: (.submittedAt // null),
               author_association: (if .author.login == $owner then "OWNER" elif (.author.login | IN($c[])) then "COLLABORATOR" else "NONE" end)}]' \
         "$FAKE_GH_ISSUES")"
+      if [ -n "$jqx" ]; then jq -r "$jqx" <<<"$out"; else printf '%s\n' "$out"; fi
+      return 0 ;;
+    issues/*/comments)
+      [ "$method" = GET ] || unsupported "fake gh api: only GET issues/<n>/comments is modeled"
+      local cn="${path#issues/}" per=30; cn="${cn%/comments}"
+      [[ ! "$query" =~ (^|&)per_page=([0-9]+) ]] || per="${BASH_REMATCH[2]}"
+      [[ "$cn" =~ ^[0-9]+$ ]] && jq -e --argjson n "$cn" 'any(.issues[]; .number == $n)' "$FAKE_GH_ISSUES" >/dev/null ||
+        http_err 404 "Not Found"
+      out="$(jq -c --argjson n "$cn" --argjson per "$per" '[.issues[] | select(.number == $n) | .comments[]
+        | {user: {login: .author.login, type: (.author.type // "User")}, body, created_at: .createdAt,
+           author_association: (.authorAssociation // "NONE")}] | .[:$per]' "$FAKE_GH_ISSUES")"
       if [ -n "$jqx" ]; then jq -r "$jqx" <<<"$out"; else printf '%s\n' "$out"; fi
       return 0 ;;
     collaborators/*)
@@ -756,7 +769,7 @@ forms() {
     "api GET branches/*/protection" "api PUT branches/*/protection" "api DELETE branches/*/protection" \
     "api GET rulesets" "api GET rulesets/*" "api POST rulesets" "api PUT rulesets/*" "api DELETE collaborators/*" \
     "api GET pulls/*" "api GET actions/runs" "api GET actions/runs/*/jobs" "api POST actions/jobs/*/rerun" \
-    "api GET repos/<repo>" "api GET collaborators/*/permission" "api GET pulls/*/reviews" "api POST git/trees" \
+    "api GET issues/*/comments" "api GET repos/<repo>" "api GET collaborators/*/permission" "api GET pulls/*/reviews" "api POST git/trees" \
     "api GET environments/*" "api PUT environments/*" "api GET environments/*/deployment-branch-policies" \
     "api POST environments/*/deployment-branch-policies"
 }

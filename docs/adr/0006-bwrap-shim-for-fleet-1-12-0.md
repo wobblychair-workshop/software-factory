@@ -34,7 +34,7 @@ read-only system roots only and retires when a fixed fleet is pinned.
    (argv[0] of every sandbox argv) and passes PATH through its env scrub (`lib/env-scrub.mjs`
    `repoCommandEnv` keeps PATH and drops nearly everything else). `factory/bin/lib/bwrap-shim` is
    linked as `bwrap` into `$FACTORY_HOME/run/bwrap-shim/slot-<n>/`, and run.sh runs fleet as
-   `ralon run -C <wt> -- env PATH=<shim dir>:$PATH <fleet> …`. The node's login PATH, the loop's PATH
+   `ralon run -C <wt> -- env PATH=<shim dir>:<reviewer's room>:$PATH <fleet> …` (the second folder: ADR-0010). The node's login PATH, the loop's PATH
    and ralon's PATH are unchanged. The shim execs the first `bwrap` on PATH that is neither itself nor
    in its own or its invoked directory, by absolute path; none → exit 127.
 2. **It prepends, never edits** (I12). When fleet's argv gives the room no PID namespace (neither
@@ -106,6 +106,15 @@ ADR-0008 added three things to what the shim gives a room: `--dev /dev`, `--proc
 where fleet mounts none, `/etc/alternatives` read-only, and the list of changed paths at
 `/run/factory/changed-paths`. The counts in point 2 above are those of before.
 
+## Amendment 2026-12-25: the two lint programs
+
+`make lint` needs shellcheck and actionlint, and many computers have them under `~/.local`, where the tests' room does
+not see them. The shim now binds each of the two read-only, from its real file to the place where PATH finds it. It does
+so only when none lies in the system roots, when the file is one program (ELF: a script would miss its interpreter's
+files), and when fleet mounts nothing at that place or above it. No folder is bound, and nothing else of the home.
+`probe.sh` and `join.sh` ask the shim (`bwrap-shim tool <pin> <name>`), so the rule is in one place. Without the shim
+such a computer is refused at the join as before.
+
 ### Removal (I13): when a fleet that fixes #1266 is pinned
 
 0. **The shim goes only when a room that fleet itself builds cannot signal a process outside, and a
@@ -121,13 +130,13 @@ where fleet mounts none, `/etc/alternatives` read-only, and the list of changed 
    directory and the shim is inert, its PID namespace too (step 0), so the steps below are cleanup, not
    a fix.
 2. Run `make live` (the smoke must pass preflight without the shim), then delete:
-   `factory/bin/lib/bwrap-shim`; in run.sh the shim block (`SHIM_DIR`, `FLEET_ENV`, the `env PATH=`
-   prefix), `FLEET_PIN`/`FACTORY_FLEET_PIN` if nothing else reads it, the `.bwrap_shim` ledger field and
+   `factory/bin/lib/bwrap-shim`; in run.sh the shim block (`SHIM_DIR`, `SHIM_ON`; `FLEET_PATH` stays,
+   because the reviewer's room of ADR-0010 is on it), `FLEET_PIN`/`FACTORY_FLEET_PIN` if nothing else reads it, the `.bwrap_shim` ledger field and
    the header lines about the shim; probe.sh's `.sandbox.shim` and its report line; join.sh's two shim
    warnings and their header lines; `tests/test_bwrap_shim.sh`, `tests/fixtures/bwrap-shim/`,
    `tests/live/test_bwrap_shim_live.sh`; the `bwrap-shim` path in the Makefile's `SH_FILES`; the
    `bwrap-shim` case in `tests/test_run.sh` (and `FACTORY_FLEET_PIN` in its `run_setup`, and the
-   `env PATH=` prefix its `argv` case expects); the `shim-prereqs` case and the merged-usr probe root
+   shim's folder in the PATH that its `argv` case expects); the `shim-prereqs` case and the merged-usr probe root
    in `tests/test_join.sh`.
 3. Mark this ADR superseded by the re-pin's ticket.
 

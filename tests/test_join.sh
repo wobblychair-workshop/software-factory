@@ -554,6 +554,13 @@ case_lint_shellcheck() {
     eq "$(jq -c '[.exit, .probe.lint.shellcheck, .probe.lint.version, .probe.lint.in_plane]' <<<"$OUT")" "[2,\"$loc/shellcheck\",\"0.11.0\",false]"
   check "  the refusal says why" eval 'jq -e ".refusals | any(startswith(\"shellcheck at $loc/shellcheck is not visible in fleet'"'"'s sandbox\") and endswith(\"Install: sudo apt-get install shellcheck\"))" <<<"$OUT" >/dev/null'
 
+  printf '\177ELF made up\n' >"$WORLD/sc.real"; chmod +x "$WORLD/sc.real"; rm "$loc/shellcheck"; ln -s "$WORLD/sc.real" "$loc/shellcheck"
+  JPATH="$loc:$usr:$base"   # the other tool, at its pin
+  jn --handle node-a --no-suite --json
+  check "a program under ~/.local, no script: the shim brings it, no refusal" \
+    eq "$(jq -c '[.exit, .probe.lint.shellcheck, .probe.lint.in_plane, .refusals]' <<<"$OUT")" "[0,\"$loc/shellcheck\",true,[]]"
+  rm "$loc/shellcheck"; sc "$loc" 0.11.0
+
   ln -s "$loc/shellcheck" "$WORLD/root/usr/bin/shellcheck"; JPATH="$usr:$base"
   jn --handle node-a --no-suite --json
   check "a link under /usr into ~/.local: still refused (its real path is outside the plane)" \
@@ -613,6 +620,11 @@ case_lint_actionlint() {
     eq "$(jq -c '[.exit, (.refusals | length)]' <<<"$OUT")" '[2,1]'
   check "  the refusal says why and prints the install line" eval \
     'jq -e --arg i "$install" ".refusals[0] | startswith(\"actionlint at $loc/actionlint is not visible in fleet'"'"'s sandbox\") and endswith(\"Install: \" + \$i)" <<<"$OUT" >/dev/null'
+
+  printf '\177ELF made up\n' >"$loc/actionlint"
+  jn --handle node-a --no-suite --json
+  check "a program under ~/.local, no script: the shim brings it, no refusal" eq "$(jq -c '[.exit, .refusals]' <<<"$OUT")" '[0,[]]'
+  al "$loc" 1.7.12
 
   ln -s "$loc/actionlint" "$usr/actionlint"
   jn --handle node-a --no-suite --json

@@ -226,14 +226,21 @@ trap 'run_mutex_drop "$SLOT_MUTEX"; [ "$(command cat "$NODE_MUTEX/pid" 2>/dev/nu
 # fleet's PATH only, and only at that exact pin (I13, ADR-0006). Any other pin: no shim directory, and
 # so no PID namespace of the shim's either: read ADR-0006's removal steps before a re-pin.
 SHIM_DIR="$RUN_DIR/bwrap-shim/slot-$slot"
-FLEET_ENV=()
-rm -rf "$SHIM_DIR"
+SHIM_ON=false
+# fleet starts its reviewer beside the rooms. The one it finds first is lib/review-room, at every pin: it
+# runs the real one, the next on PATH, in a room of its own (ADR-0010).
+REVIEW_DIR="$RUN_DIR/review-room/slot-$slot"
+rm -rf "$SHIM_DIR" "$REVIEW_DIR"
+mkdir -p "$REVIEW_DIR"
+ln -s "$B/lib/review-room" "$REVIEW_DIR/adversarial-review"
+printf '%s\n' "$CLONE" >"$REVIEW_DIR/clone"
+FLEET_PATH="$REVIEW_DIR:$PATH"
 if [ "$FLEET_PIN" = 1.12.0 ]; then
   mkdir -p "$SHIM_DIR"
   ln -s "$B/lib/bwrap-shim" "$SHIM_DIR/bwrap"
   printf '%s\n' "$FLEET_PIN" >"$SHIM_DIR/fleet-pin"
   printf '%s\n' "$CLONE" >"$SHIM_DIR/clone"   # the tests' room sees no git: the shim lists the changed paths (ADR-0008)
-  FLEET_ENV=(env "PATH=$SHIM_DIR:$PATH")
+  FLEET_PATH="$SHIM_DIR:$FLEET_PATH" SHIM_ON=true
 fi
 serial() {  # serial <cmd...>: one at a time per node (governor fetches, git fetch)
   local rc=0
@@ -482,8 +489,8 @@ run_fleet() {  # sets DOC (fleet's --json document, or empty); 1 = no mirror, fl
   mirror_make || return 1
   while IFS= read -r -d '' x; do argv+=("$x"); done < <(jq -j '.[] | . + "\u0000"' <<<"$FLEET_ARGV")
   act fleet-run
-  rec --argjson s "$([ ${#FLEET_ENV[@]} -gt 0 ] && echo true || echo false)" '.bwrap_shim = $s'
-  (cd "$WT" && ralon run -C "$WT" -- ${FLEET_ENV[@]+"${FLEET_ENV[@]}"} "${FLEET[@]}" "${argv[@]}") \
+  rec --argjson s "$SHIM_ON" '.bwrap_shim = $s'
+  (cd "$WT" && ralon run -C "$WT" -- env "PATH=$FLEET_PATH" "${FLEET[@]}" "${argv[@]}") \
     >"$LOGBASE.fleet.json" 2>>"$LOGBASE.fleet.err" || frc=$?
   DOC="$(jq -c 'select(type == "object" and has("exitCode"))' "$LOGBASE.fleet.json" 2>/dev/null | head -n1 || true)"
   rec --argjson rc "$frc" '.fleet_exit = $rc'

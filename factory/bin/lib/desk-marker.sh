@@ -13,12 +13,15 @@
 #
 # The mirror keeps a node's needs-desk while all of these hold (factory/RULES.md, the claim-protocol
 # exception): the Issue is open and labeled needs-desk; it has fewer than DESK_COMMENT_CAP comments
-# (gh lists at most 100 per Issue, so a longer thread may hide the newest); and of its comments by
-# DESK_TRUSTED authors (repo owner, org members, collaborators: a stranger's comment counts for
-# nothing either way) that are a marker or a claim, the newest is a marker for this ticket at the
-# store's current ticketHash. A desk edit changes the hash; a new claim cycle is a claim comment
+# (mirror.sh reads one page of 100 per Issue, the oldest, so a longer thread may hide the newest); and
+# of its comments by DESK_TRUSTED authors (repo owner, org members, collaborators) or by the workshop's
+# GitHub bot (a stranger's comment counts for nothing either way) that are a marker or a claim, the
+# newest is a marker for this ticket at the store's current ticketHash. A desk edit changes the hash; a new claim cycle is a claim comment
 # (claim.sh: "Claimed by node `<handle>`: fleet run `<id>`, ...") after the marker. Either drops
 # the hold and the label is recomputed from the store as for any other Issue.
+# The bot is a GitHub App, which GitHub never calls a collaborator: it is exactly the login below with
+# the user type Bot. Only GitHub's REST answer has both (`gh issue list` gives no type and drops the
+# `[bot]`), and nobody can register a login with brackets, so a name that looks alike is a stranger's.
 DESK_MARKER_RE='^<!-- factory-needs-desk v1 ticket=(?<ticket>[A-Za-z0-9][A-Za-z0-9._:/#-]{0,127}) hash=(?<hash>[A-Za-z0-9._-]{1,128}) reason=(?<reason>[a-z][a-z0-9-]{0,47}) node=(?<node>[A-Za-z0-9][A-Za-z0-9-]{0,38}) -->$'
 DESK_CLAIM_RE='^Claimed by node `[A-Za-z0-9][A-Za-z0-9-]{0,38}`: fleet run `'
 DESK_TRUSTED='["OWNER","MEMBER","COLLABORATOR"]'
@@ -26,14 +29,16 @@ DESK_TRUSTED='["OWNER","MEMBER","COLLABORATOR"]'
 DESK_COMMENT_CAP=100
 
 # jq: `desk_marker` = the last marker line of a comment body as {ticket, hash, reason, node}, else
-# null; `desk_event` = {kind: "desk", ...marker} or {kind: "claim"} for a comment object, else
+# null; `desk_event` = {kind: "desk", ...marker} or {kind: "claim"} for a comment object as REST
+# answers it ({user: {login, type}, author_association, body}), else
 # empty. Callers pass --arg desk_re "$DESK_MARKER_RE" --arg claim_re "$DESK_CLAIM_RE"
 # --argjson desk_trusted "$DESK_TRUSTED".
 # shellcheck disable=SC2016  # jq source, not shell
 DESK_JQ='
 def desk_marker: [gsub("\r"; "") | split("\n")[] | capture($desk_re)?] | last;
+def desk_bot: .user.login == "wobblychair-workshop-bot[bot]" and .user.type == "Bot";
 def desk_event:
-  select((.authorAssociation // "") | IN($desk_trusted[]))
+  select(((.author_association // "") | IN($desk_trusted[])) or desk_bot)
   | (.body // "") as $b | ($b | desk_marker) as $m
   | if $m != null then {kind: "desk"} + $m
     elif ($b | gsub("\r"; "") | split("\n")[0] | test($claim_re)) then {kind: "claim"}

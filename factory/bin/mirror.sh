@@ -154,9 +154,16 @@ gh issue list --repo "$REPO" --state all --limit "$LIMIT" --json number,title,bo
   >"$WORK/issues.json" || die "gh issue list failed"
 [ "$(jq length "$WORK/issues.json")" -lt "$LIMIT" ] || die "gh returned $LIMIT Issues, its limit; the list may be truncated"
 # The comments of open needs-desk Issues only: where a node's marker can hold the label.
-gh issue list --repo "$REPO" --state open --label needs-desk --limit "$LIMIT" --json number,comments \
-  >"$WORK/desk.json" || die "gh issue list (needs-desk comments) failed"
-[ "$(jq length "$WORK/desk.json")" -lt "$LIMIT" ] || die "gh returned $LIMIT needs-desk Issues, its limit; the list may be truncated"
+# Over REST, because only that answer says that an author is a bot (lib/desk-marker.sh).
+desk_issues="$(jq -r '.[] | select(.state == "OPEN" and any(.labels[]; .name == "needs-desk")) | .number' "$WORK/issues.json")"
+: >"$WORK/desk.jsonl"
+for n in $desk_issues; do
+  gh api "repos/$REPO/issues/$n/comments?per_page=$DESK_COMMENT_CAP" >"$WORK/comments.json" ||
+    die "could not read the needs-desk comments of #$n"
+  jq -c --argjson n "$n" '{number: $n, comments: map({user: {login: .user.login, type: .user.type}, author_association, body})}' \
+    "$WORK/comments.json" >>"$WORK/desk.jsonl" || die "the needs-desk comments of #$n are not a list of comments"
+done
+jq -s . "$WORK/desk.jsonl" >"$WORK/desk.json"
 gh label list --repo "$REPO" --json name --limit "$LIMIT" >"$WORK/labels.json" || die "gh label list failed"
 [ "$(jq length "$WORK/labels.json")" -lt "$LIMIT" ] || die "gh returned $LIMIT labels, its limit; the list may be truncated"
 # Open PRs: a ticket with an open PR from this repository's ticket/<id>/* is in review (a fork's

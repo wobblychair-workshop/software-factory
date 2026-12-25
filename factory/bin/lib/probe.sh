@@ -29,9 +29,9 @@
 #   lint          the shellcheck `make lint` needs inside fleet's repo-command plane (ticket T24):
 #                 needed (the clone's .adlc/config.json fleet.gate.build, .test or fleet.init runs
 #                 `make lint`), shellcheck (the first on PATH whose directory and real path lie under
-#                 a root the plane binds, /usr /lib /lib64 through the bwrap shim, else the first on
-#                 PATH; null when none), version, in_plane (null on macOS: not measured), and the
-#                 distribution's install_line. fleet's plane has no $HOME, so a shellcheck under
+#                 a root the plane binds, /usr /lib /lib64 through the bwrap shim, else the one program
+#                 that the shim binds by itself (ADR-0006), else the first on PATH; null when none), version, in_plane (null on macOS: not measured), and the
+#                 distribution's install_line. fleet's plane has no $HOME, so a script under
 #                 ~/.local is invisible there (specs/factory-step3-v1 records/TB5.md).
 #
 # FACTORY_PROBE_ROOT (tests only) is prefixed to every /proc and /etc path read here, and to the
@@ -193,10 +193,16 @@ for d in "${path_dirs[@]}"; do
     sc_plane="$d/shellcheck"; break
   fi
 done
+# Outside the system roots the shim brings the first one, when it is a program (lib/bwrap-shim, one rule
+# in one place), at the pin of fleet that run.sh starts.
+if [ -z "$sc_plane" ] && [ "$os" != macos ]; then
+  fleet_pin="$(sed -n 's/^read -r -a FLEET .*@adlc\/cli@\([^ ]*\) fleet}.*/\1/p' "$(dirname "$0")/../run.sh")"
+  sc_plane="$(FACTORY_SHIM_ROOT="$R" "$(dirname "$0")/bwrap-shim" tool "$fleet_pin" shellcheck 2>/dev/null)" || sc_plane=""
+fi
 sc="${sc_plane:-$sc_first}" sc_version="" sc_in_plane=false
 [ -z "$sc_plane" ] || sc_in_plane=true
 [ "$os" != macos ] || sc_in_plane=null
-[ -z "$sc" ] || sc_version="$("$sc" --version 2>/dev/null | sed -n 's/^version: //p' | semver_of)"
+[ -z "$sc" ] || sc_version="$("$sc" --version 2>/dev/null | sed -n 's/^version: //p' | semver_of)" || sc_version=""   # one that does not run
 case "$os $distro " in
   macos*) sc_install="brew install shellcheck" ;;
   *" debian "*|*" ubuntu "*) sc_install="sudo apt-get install shellcheck" ;;

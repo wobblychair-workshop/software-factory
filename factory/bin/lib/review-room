@@ -1,0 +1,237 @@
+#!/usr/bin/env node
+// review-room: the room fleet's reviewer runs in (ADR-0010).
+//
+// fleet starts `adversarial-review` beside its rooms, and that starts `claude --permission-mode plan`: a
+// model that reads the text of a build, with everything this user can reach. run.sh links this file as
+// `adversarial-review` into $FACTORY_HOME/run/review-room/slot-<n>/, writes the clone's folder beside it
+// (`clone`), and puts that folder on the PATH it gives fleet, at every pin of fleet. Invoked so, it runs
+// the real reviewer (the next one on PATH) with fleet's arguments in a bubblewrap room that holds:
+//   /work              the worktree under review, read-only
+//   /run/factory/git   the part of the clone's git folder that a diff needs, read-only: objects, refs,
+//                      packed-refs, HEAD and this worktree's entry. Not its config, hooks or logs.
+//                      The entry is looked up in the clone; the worktree's own `.git` is never believed
+//   /run/factory       node, claude and the reviewer's package, read-only
+//   the system roots   read-only, as the bwrap shim gives them
+//   $HOME              an empty one of its own, with the login WITHOUT its refresh token (handed over by
+//                      a pipe, so no copy lies on the disk) and the model's name
+// and nothing else: no writable bind, no process, socket or network of the host. The one way out is a
+// proxy in this process that opens api.anthropic.com:443; the room reaches it by one socket.
+// What is missing or unclear ends with exit 1 and no verdict, which fleet takes as "not reviewed".
+//
+//   adversarial-review <args>                      as fleet calls it
+//   review-room --inside <socket> -- <command>     what runs first in the room: 127.0.0.1 to the socket
+'use strict';
+const fs = require('node:fs');
+const net = require('node:net');
+const os = require('node:os');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+
+const NAME = 'adversarial-review';
+const EGRESS = ['api.anthropic.com:443'];
+const AT = '/run/factory';
+const HOME = '/home/reviewer';
+const MERGED = ['/bin', '/sbin', '/lib', '/lib64'];
+const ROOTS = ['/usr', ...MERGED, '/etc/ssl', '/etc/alternatives'];
+
+class Refusal extends Error {}
+const refuse = (why) => { throw new Refusal(why); };
+const stat = (p) => { try { return fs.statSync(p); } catch { return null; } };
+const isFile = (p) => stat(p)?.isFile() ?? false;
+const isDir = (p) => stat(p)?.isDirectory() ?? false;
+
+/** Every executable file called `name` on PATH, in order, in absolute folders outside `not`. */
+function onPath(name, not = []) {
+  const found = [];
+  for (const dir of (process.env.PATH ?? '').split(':')) {
+    if (!path.isAbsolute(dir)) continue;
+    const file = path.join(dir, name);
+    try { fs.accessSync(file, fs.constants.X_OK); } catch { continue; }
+    if (!isFile(file)) continue;
+    const real = fs.realpathSync(file);
+    if (![file, real].some((p) => not.some((n) => p.startsWith(n + '/')))) found.push({ file, real });
+  }
+  return found;
+}
+
+/** This worktree's entry in the clone's git folder, found from the clone alone. */
+function gitEntry(clone, worktree) {
+  const git = path.join(clone, '.git');
+  if (!isDir(git)) refuse('the clone has no git folder of its own');
+  let names = [];
+  try { names = fs.readdirSync(path.join(git, 'worktrees')); } catch { /* it has no worktree */ }
+  for (const name of names) {
+    const entry = path.join(git, 'worktrees', name);
+    try {
+      const said = fs.readFileSync(path.join(entry, 'gitdir'), 'utf8').trim();
+      if (fs.realpathSync(path.dirname(path.resolve(entry, said))) === worktree) return { git, entry, name };
+    } catch { /* a stale entry: its folder is gone */ }
+  }
+  return refuse('this folder is no worktree of the clone');
+}
+
+/** The login without its refresh token: nothing in the room can renew it, or make the real one invalid. */
+function login(home, now = Date.now()) {
+  const file = path.join(home, '.claude/.credentials.json');
+  let fd, doc;
+  try { fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW); } catch { refuse('no login of claude, or it is a link'); }
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.uid !== process.getuid() || (st.mode & 0o077) !== 0) refuse('the login of claude is not a file of this user alone');
+    doc = JSON.parse(fs.readFileSync(fd, 'utf8'));
+  } catch (e) {
+    if (e instanceof Refusal) throw e;
+    refuse('the login of claude cannot be read');   // never the parser's words: they can quote the file
+  } finally { fs.closeSync(fd); }
+  const { refreshToken, ...kept } = doc?.claudeAiOauth ?? {};
+  if (typeof kept.accessToken !== 'string' || !kept.accessToken) refuse('the login of claude holds no access token');
+  if (typeof kept.expiresAt === 'number' && kept.expiresAt <= now) refuse('the login of claude has run out');
+  return { claudeAiOauth: kept };
+}
+
+/** The model's name out of the node's settings, and nothing else of them. */
+function settings(home) {
+  try {
+    const { model } = JSON.parse(fs.readFileSync(path.join(home, '.claude/settings.json'), 'utf8'));
+    return typeof model === 'string' && /^[\w.[\]:/-]{1,100}$/.test(model) ? { model } : {};
+  } catch { return {}; }
+}
+
+/** bwrap's arguments; `data` holds what goes through a pipe, the first at descriptor 3. */
+function plan({ worktree, clone, reviewer, claude, home, socket, args }) {
+  const a = ['--unshare-all', '--die-with-parent', '--new-session', '--clearenv'];
+  const data = [];
+  const ro = (from, to) => a.push('--ro-bind', from, to);
+  const give = (text, to, perms) => { data.push(text); a.push('--perms', perms, '--ro-bind-data', String(2 + data.length), to); };
+
+  for (const p of ROOTS) {
+    let link = null;
+    try { link = MERGED.includes(p) ? fs.readlinkSync(p) : null; } catch { /* a folder, or absent */ }
+    if (link) a.push('--symlink', link, p); else if (stat(p)) ro(p, p);
+  }
+  a.push('--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--perms', '0700', '--tmpfs', HOME);
+
+  const dotGit = fs.lstatSync(path.join(worktree, '.git'), { throwIfNoEntry: false });
+  if (!dotGit?.isFile()) refuse("the worktree's .git is no plain file");
+  const { git, entry, name } = gitEntry(clone, worktree);
+  ro(worktree, '/work');
+  give(`gitdir: ${AT}/git/worktrees/${name}\n`, '/work/.git', '0444');
+  for (const f of ['objects', 'refs', 'packed-refs', 'HEAD']) if (stat(path.join(git, f))) ro(path.join(git, f), `${AT}/git/${f}`);
+  for (const f of ['HEAD', 'index', 'commondir', 'gitdir']) ro(path.join(entry, f), `${AT}/git/worktrees/${name}/${f}`);
+
+  ro(fs.realpathSync(process.execPath), `${AT}/bin/node`);
+  ro(claude, `${AT}/claude`);
+  // A build may bring a .claude/ or an .mcp.json of its own: its hooks and servers are not loaded.
+  give(`#!/bin/sh\nexec ${AT}/claude --setting-sources user --strict-mcp-config "$@"\n`, `${AT}/bin/claude`, '0555');
+  ro(reviewer.root, `${AT}/reviewer`);
+  ro(fs.realpathSync(__filename), `${AT}/review-room`);
+  ro(socket, `${AT}/egress.sock`);
+  give(JSON.stringify(login(home)), `${HOME}/.claude/.credentials.json`, '0600');
+  give(JSON.stringify(settings(home)), `${HOME}/.claude/settings.json`, '0400');
+  a.push('--perms', '0600', '--file', String(3 + data.length), `${HOME}/.claude.json`);   // claude writes in this one
+  data.push('{"hasCompletedOnboarding":true}');
+
+  const env = { PATH: `${AT}/bin:/usr/bin:/bin`, HOME, TMPDIR: '/tmp', LANG: 'C.UTF-8', TZ: 'UTC', GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: '/dev/null', GIT_OPTIONAL_LOCKS: '0', DISABLE_AUTOUPDATER: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' };
+  for (const [k, v] of Object.entries(env)) a.push('--setenv', k, v);
+  a.push('--chdir', '/work', '--', `${AT}/bin/node`, `${AT}/review-room`, '--inside', `${AT}/egress.sock`, '--',
+    `${AT}/bin/node`, `${AT}/reviewer/${reviewer.bin}`, ...args);
+  return { args: a, data };
+}
+
+/** The real reviewer: the next one on PATH, and the folder of its package. */
+function realReviewer(ownDir, worktree) {
+  const self = fs.realpathSync(__filename);
+  const next = onPath(NAME, [ownDir, worktree]).find((c) => c.real !== self);
+  if (!next) refuse(`no other ${NAME} on PATH`);
+  for (let dir = path.dirname(next.real); dir !== path.dirname(dir); dir = path.dirname(dir)) {
+    let pkg = null;
+    try { pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')); } catch { continue; }
+    if (pkg?.name === NAME) return { root: dir, bin: path.relative(dir, next.real) };
+    break;
+  }
+  return refuse(`${next.file} is not in a package called ${NAME}`);
+}
+
+/** The host's side: CONNECT to a name on the list, and nothing else. */
+function proxy(connect = (host, port) => net.connect(port, host)) {
+  return net.createServer((client) => {
+    let head = Buffer.alloc(0);
+    client.on('error', () => client.destroy());
+    client.on('data', function more(chunk) {
+      head = Buffer.concat([head, chunk]);
+      const end = head.indexOf('\r\n\r\n');
+      if (end < 0 && head.length <= 8192) return;
+      client.off('data', more);
+      client.pause();
+      const target = /^CONNECT (\S+) HTTP\/1\.[01]\r\n/.exec(head.toString('latin1'))?.[1];
+      if (end < 0 || !EGRESS.includes(target)) { client.end('HTTP/1.1 403 Forbidden\r\n\r\n'); return; }
+      const [host, port] = target.split(':');
+      const up = connect(host, Number(port));
+      up.on('error', () => client.destroy());
+      up.on('close', () => client.destroy());
+      client.on('close', () => up.destroy());
+      up.once('connect', () => {
+        client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        up.write(head.subarray(end + 4));
+        client.pipe(up);
+        up.pipe(client);
+      });
+    });
+  });
+}
+
+/** Runs `command`, hands TERM, INT and HUP on, and resolves to the exit code. */
+function run(command, args, options, started = () => {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, options);
+    for (const s of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(s, () => child.kill(s === 'SIGTERM' ? 'SIGKILL' : s));
+    child.on('error', reject);
+    child.on('close', (code) => resolve(code ?? 1));
+    started(child);
+  });
+}
+
+async function outside(args) {
+  const ownDir = path.dirname(process.argv[1]);
+  const worktree = fs.realpathSync(process.cwd());
+  let clone = '';
+  try { clone = fs.readFileSync(path.join(ownDir, 'clone'), 'utf8').trim(); } catch { /* said below */ }
+  if (!path.isAbsolute(clone)) refuse("the clone's folder is not written beside this link");
+  const bwrap = onPath('bwrap', [ownDir, worktree]).find((c) => path.basename(c.real) !== 'bwrap-shim');
+  if (!bwrap) refuse('no bubblewrap on PATH');
+  const claude = onPath('claude', [worktree])[0];
+  if (!claude) refuse('no claude on PATH');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'review-room-'));   // 0700: the socket is this user's
+  const server = proxy();
+  try {
+    const socket = path.join(dir, 'egress.sock');
+    await new Promise((resolve, reject) => { server.on('error', reject); server.listen(socket, resolve); });
+    const p = plan({ worktree, clone, reviewer: realReviewer(ownDir, worktree), claude: claude.real, home: os.homedir(), socket, args });
+    return await run(bwrap.file, p.args, { stdio: ['ignore', 'inherit', 'inherit', ...p.data.map(() => 'pipe')] },
+      (child) => p.data.forEach((text, i) => { child.stdio[3 + i].on('error', () => {}); child.stdio[3 + i].end(text); }));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** The room's side: a port on the room's own 127.0.0.1, each connection passed on to the socket. */
+async function inside([socket, dashes, command, ...args]) {
+  if (dashes !== '--' || !command) refuse('usage: --inside <socket> -- <command>');
+  const server = net.createServer((client) => {
+    const up = net.connect(socket);
+    for (const [a, b] of [[client, up], [up, client]]) { a.on('error', () => b.destroy()); a.on('close', () => b.destroy()); a.pipe(b); }
+  });
+  await new Promise((resolve, reject) => { server.on('error', reject); server.listen(0, '127.0.0.1', resolve); });
+  const url = `http://127.0.0.1:${server.address().port}`;
+  return run(command, args, { stdio: 'inherit', env: { ...process.env, HTTPS_PROXY: url, HTTP_PROXY: url } });
+}
+
+if (require.main === module) {
+  const args = process.argv.slice(2);
+  (args[0] === '--inside' ? inside(args.slice(1)) : outside(args)).then((code) => process.exit(code), (e) => {
+    process.stderr.write(`review-room: ${e instanceof Refusal ? e.message : e.code ?? e.name}; no review\n`);
+    process.exit(1);
+  });
+}
+module.exports = { EGRESS, plan, proxy, login, settings };
