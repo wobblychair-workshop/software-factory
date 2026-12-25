@@ -46,8 +46,9 @@
 #                base commit (fleet's allowlist egress needs bounded reads, which need it; ADR-0005).
 #                While the fleet pin is exactly 1.12.0, fleet runs as `env PATH=<shim dir>:$PATH
 #                <fleet> …`: <shim dir> is $FACTORY_HOME/run/bwrap-shim/slot-<n>, holding `bwrap`
-#                (a link to lib/bwrap-shim, which adds fleet's missing system roots read-only) and
-#                `fleet-pin`. Only fleet's PATH changes, never the loop's or ralon's (ADR-0006, #1266)
+#                (a link to lib/bwrap-shim, which adds fleet's missing system roots read-only, and a
+#                PID namespace for a room that fleet gives none) and `fleet-pin`. Only fleet's PATH
+#                changes, never the loop's or ralon's (ADR-0006, #1266)
 #   case on fleet's reason (success = exitCode 0, reason null, a fleet/run-* branch, merged >= 1):
 #     success                       the node gates exactly the commit it pushes: GATE_BASE = the
 #                                   merge-base of fleet's tip with origin/main (never a lapsed tip,
@@ -218,7 +219,8 @@ NODE_MUTEX="$RUN_DIR/node.mutex"
 run_mutex_take "$SLOT_MUTEX" 0 || refuse "slot $slot already has a run loop (pid $(command cat "$SLOT_MUTEX/pid" 2>/dev/null || echo '?'))"
 trap 'run_mutex_drop "$SLOT_MUTEX"; [ "$(command cat "$NODE_MUTEX/pid" 2>/dev/null)" != "$$" ] || run_mutex_drop "$NODE_MUTEX"' EXIT
 # fleet 1.12.0's sandboxes bind no system root (voodootikigod/adlc#1266): the bwrap shim, first on
-# fleet's PATH only, and only at that exact pin (I13, ADR-0006). Any other pin: no shim directory.
+# fleet's PATH only, and only at that exact pin (I13, ADR-0006). Any other pin: no shim directory, and
+# so no PID namespace of the shim's either: read ADR-0006's removal steps before a re-pin.
 SHIM_DIR="$RUN_DIR/bwrap-shim/slot-$slot"
 FLEET_ENV=()
 rm -rf "$SHIM_DIR"

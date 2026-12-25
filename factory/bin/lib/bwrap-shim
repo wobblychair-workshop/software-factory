@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # bwrap-shim — the system roots fleet 1.12.0's sandboxes leave out, added read-only (ADR-0006, ticket
-# T12, ruling Q1 of specs/factory-step2-v1/RULINGS.md). Upstream: voodootikigod/adlc#1266, the
+# T12, ruling Q1 of specs/factory-step2-v1/RULINGS.md), and a PID namespace for a room that fleet gives
+# none (ADR-0006, amendment 2026-12-25). Upstream: voodootikigod/adlc#1266, the
 # preflight canary runs /bin/sh in a bwrap that binds no system root, so every `fleet run` stops at
 # preflight on a bubblewrap host. Temporary by construction (I13): on only while the pinned fleet is
 # exactly 1.12.0; ADR-0006 names the removal steps.
@@ -8,7 +9,9 @@
 # run.sh links this file as `bwrap` into $FACTORY_HOME/run/bwrap-shim/slot-<n>/, writes the pinned
 # fleet version beside it (`fleet-pin`), and puts that directory first on the PATH it gives fleet,
 # and only fleet. Invoked as `bwrap`:
-#   pin 1.12.0     prepends, for each path below that the argv does not already mount (a mount
+#   pin 1.12.0     prepends `--unshare-pid` when fleet's argv holds neither it nor `--unshare-all`:
+#                  without it, a test that a build wrote can signal every process of this user.
+#                  Then, for each path below that the argv does not already mount (a mount
 #                  destination equal to `/` or to the path):
 #                    /bin /sbin /lib /lib64        `--symlink <target> <p>` when a symlink on the host
 #                                                  (merged usr)
@@ -21,8 +24,9 @@
 #   any other pin  execs the real bwrap with fleet's argv unchanged. So does an argv the shim cannot
 #   (or none)      read: --help, --version, --args FD, or an option bwrap 0.9.0 does not have.
 # Prepending is the order rule: bwrap mounts in argv order and a later mount wins, so every mount
-# fleet passed still lands on top of the shim's. Only --ro-bind and --symlink are ever added (I12):
-# no writable bind, no network or namespace flag, nothing of fleet's dropped or moved.
+# fleet passed still lands on top of the shim's. Only --ro-bind, --symlink and --unshare-pid are ever
+# added (I12): no writable bind, no network flag, no other namespace flag, nothing of fleet's dropped
+# or moved. The first two show a room what it needs to run a shell; the third only takes reach away.
 # The real bwrap is the first `bwrap` on PATH that is neither this file nor in this file's directory
 # or the directory it was invoked from. None → exit 127.
 #
@@ -63,10 +67,14 @@ norm() {  # a destination as bwrap reaches it: repeated and trailing slashes dro
 }
 
 declare -A MOUNTED=()
-scan() {  # scan <bwrap args...>: fills MOUNTED; 1 = an argv the shim leaves alone (reason on stderr)
+PIDNS=0
+# scan <bwrap args...>: fills MOUNTED, and PIDNS=1 when fleet gives the room a PID namespace;
+# returns 1 for an argv the shim leaves alone (reason on stderr)
+scan() {
   local -a v=("$@")
   local i=0 n=$# a k
   MOUNTED=()
+  PIDNS=0
   while [ "$i" -lt "$n" ]; do
     a="${v[$i]}"
     case "$a" in
@@ -79,6 +87,7 @@ scan() {  # scan <bwrap args...>: fills MOUNTED; 1 = an argv the shim leaves alo
     k="${ARITY[$a]:-}"
     if [ -z "$k" ]; then echo "bwrap-shim: unknown bwrap option $a; argv passed through unchanged" >&2; return 1; fi
     if [ $((i + k)) -ge "$n" ]; then return 1; fi   # malformed: let the real bwrap say so
+    case "$a" in --unshare-pid|--unshare-all) PIDNS=1 ;; esac   # not --pidns: it joins one that exists
     if [[ "$MOUNTS" == *" $a "* ]]; then MOUNTED["$(norm "${v[$((i + k))]}")"]=1; fi
     i=$((i + k + 1))
   done
@@ -100,10 +109,10 @@ transform() {  # transform <pin> <bwrap args...>: sets OUT
   OUT=("$@")
   [ "$pin" = "$SHIM_PIN" ] || return 0
   scan "$@" || return 0
-  [ -z "${MOUNTED[/]:-}" ] || return 0
   local -a ins=()
+  [ "$PIDNS" = 1 ] || ins+=(--unshare-pid)
   for p in "${ORDER[@]}"; do
-    [ -z "${MOUNTED[$p]:-}" ] || continue
+    [ -z "${MOUNTED[/]:-}${MOUNTED[$p]:-}" ] || continue
     read -r kind rest < <(plan_for "$p")
     case "$kind" in
       symlink) ins+=(--symlink "$rest" "$p") ;;
