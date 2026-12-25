@@ -47,8 +47,9 @@
 #                While the fleet pin is exactly 1.12.0, fleet runs as `env PATH=<shim dir>:$PATH
 #                <fleet> …`: <shim dir> is $FACTORY_HOME/run/bwrap-shim/slot-<n>, holding `bwrap`
 #                (a link to lib/bwrap-shim, which adds fleet's missing system roots read-only, and a
-#                PID namespace for a room that fleet gives none) and `fleet-pin`. Only fleet's PATH
-#                changes, never the loop's or ralon's (ADR-0006, #1266)
+#                PID namespace for a room that fleet gives none), `fleet-pin`, and `clone` (this
+#                clone's folder: the shim lists the changed paths from it, ADR-0008). Only fleet's
+#                PATH changes, never the loop's or ralon's (ADR-0006, #1266)
 #   case on fleet's reason (success = exitCode 0, reason null, a fleet/run-* branch, merged >= 1):
 #     success                       the node gates exactly the commit it pushes: GATE_BASE = the
 #                                   merge-base of fleet's tip with origin/main (never a lapsed tip,

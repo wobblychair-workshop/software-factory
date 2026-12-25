@@ -1078,7 +1078,7 @@ case_bwrap_shim() {
   check "  ralon's PATH is the node's (the shim is on fleet's only)" eq "$(command cat "$WORLD/ralon.path")" "$PATH"
   check "  env sets PATH and nothing else" eq "$(jq -c '.[4:6] | .[0], (.[1] | split("=")[0])' "$FAKE_RALON_LOG" | tr '\n' ' ')" '"env" "PATH" '
   check "  the ledger line says the shim was on" eq "$(field .bwrap_shim)" true
-  check "  the clone's folder beside it, for the list of changed paths" eq "$(command cat "$SHIM_DIR/clone")" "$CLONE"
+  check "  the clone's folder beside it, for the list of changed paths" eq "$(command cat "$SHIM_DIR/clone")" "$(cd "$WORLD/clone" && pwd -P)"
   check "  nothing but bwrap, clone and fleet-pin in the shim directory" eq "$(ls "$SHIM_DIR" | tr '\n' ' ')" "bwrap clone fleet-pin "
 
   local p
