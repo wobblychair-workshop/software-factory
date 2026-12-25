@@ -123,12 +123,12 @@ changed_list() {  # changed_list <dir of the link>: for a room that opens in a w
   local dir="$1" clone="" here line wt="" head="" base meta p out n=0
   LIST=""
   [ -n "$CHDIR" ] && [ -f "$dir/clone" ] && command -v git >/dev/null || return 0
-  read -r clone <"$dir/clone" || true
+  read -r clone <"$dir/clone" || return 0   # empty, or cut off before its newline: a doubt
   here="$(readlink -f -- "$CHDIR")" || return 0
   local -a g=(env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c core.fsmonitor=false -C "$clone")
   while IFS= read -r line; do
     case "$line" in
-      "worktree "*) wt="$(readlink -f -- "${line#worktree }" || true)" ;;
+      "worktree "*) wt="$(readlink -f -- "${line#worktree }")" || wt="" ;;   # its folder is gone: not this room's
       "HEAD "*) [ "$wt" != "$here" ] || head="${line#HEAD }" ;;
     esac
   done < <("${g[@]}" worktree list --porcelain 2>/dev/null)

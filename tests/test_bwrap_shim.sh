@@ -287,6 +287,13 @@ end 4"
     eq "$(jq -c 'index("/run/factory/changed-paths") as $i | .[0:$i - 2] + .[$i + 1:]' <<<"$GOT")" \
        "$(FACTORY_SHIM_ROOT="$WORLD/root-merged" "$SHIM" argv 1.12.0 --unshare-net --chdir "$w" --bind "$w" "$w" -- true)"
   check "  nothing is left beside it" eq "$(cd "$WORLD/shim" && ls | sed 's/^changed-.*/changed/' | tr '\n' ' ')" "bwrap changed clone fleet-pin "
+  printf '%s' "$c" >"$WORLD/shim/clone"; room "$w"
+  check "a clone file that is cut off: no list, and the room starts" eq "$(at) $(jq 'length > 20' <<<"$GOT")" "none true"
+  : >"$WORLD/shim/clone"; room "$w"
+  check "an empty clone file: the same" eq "$(at) $(jq 'length > 20' <<<"$GOT")" "none true"
+  echo "$c" >"$WORLD/shim/clone"
+  git -C "$c" worktree add -q -b gone "$c/.worktrees/a/gone"; rm -r "$c/.worktrees/a"; room "$w"
+  check "a worktree beside it whose folder is gone: the list all the same" eq "$(at)" "--ro-bind $list"
   mkdir -p "$w/../other"; git -C "$w/../other" init -q
   room "$w/../other"
   check "a folder that is no worktree of the clone (the model's is cut from the mirror): no list" eq "$(at)" none
