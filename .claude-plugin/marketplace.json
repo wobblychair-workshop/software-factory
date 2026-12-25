@@ -1,0 +1,11 @@
+{
+  "name": "software-factory",
+  "owner": { "name": "wobblychair-workshop" },
+  "plugins": [
+    {
+      "name": "factory",
+      "source": "./factory",
+      "description": "Node skills for the Distributed Software Factory (join, run, release)"
+    }
+  ]
+}

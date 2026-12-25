@@ -1,0 +1,14 @@
+# Two human approvals on everything that defines the factory's quality settings.
+# Lowering prosecution depth is a visible PR, never a config tweak.
+# The owner is a team. The `owners` gate (factory/bin/owners-check.sh) cannot count a team's reviews,
+# so it stays short on these paths until two people are named here (PROJECT.md "Who").
+factory/**   @wobblychair-workshop/owners
+.adlc/**     @wobblychair-workshop/owners
+.github/**   @wobblychair-workshop/owners
+.claude/**   @wobblychair-workshop/owners
+CODEOWNERS   @wobblychair-workshop/owners
+
+# Kill switch: the spec wants zero approvals to ADD factory/HALT and two to REMOVE it.
+# GitHub has no rule keyed on deletion (docs/adr/0004-halt-two-person-rule.md, proposed),
+# so until that ADR is decided this line means one code-owner approval to add and to remove.
+factory/HALT @wobblychair-workshop/owners

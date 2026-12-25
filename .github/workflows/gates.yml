@@ -1,0 +1,236 @@
+# Build gates. CI reruns every deterministic gate because a laptop is not a trust boundary.
+# Hosted runners only (fork safety).
+#
+# The base is trusted, the head is data (I16, specs/factory-step3-v1 TB2). A gate job checks out the
+# PR head (pull_request.head.sha, or merge_group.head_sha) as the working tree it inspects, and the
+# BASE commit (pull_request.base.sha, or merge_group.base_sha) into ./.base, and runs the gate
+# scripts from ./.base: a PR that edits a gate script or this file is still gated by the base's
+# copy. factory/bin/lib/gate-context.sh resolves base, head, PR, ticket and PR class the same way
+# for every gate; `context` prints them.
+#
+# The first-party serial queue (specs/factory-step3-v1 TB9, ticket T28; docs/adr/0007-merge-queue.md)
+# calls this workflow from enqueue.yml (`workflow_call`) with inputs pr, base (main) and head (the
+# queue commit factory-queue/pr-<n>, parents [main, PR head]): the same gates run there, read from the
+# workflow file of MAIN (the caller's), and lib/gate-context.sh resolves that event as `queue` (I18).
+# Every job reports on every path (I18): the required set of factory/policy/branch-protection.json is
+# exactly these job ids, and `apply-branch-protection.sh --check` fails when the two differ or a job
+# gains a job-level `if:` (specs/factory-step3-v1 TB10, ticket T29). Actions are pinned by commit sha.
+#
+# No w:heavy job is required until a self-hosted factory-node runner exists (ci:G14): every job here
+# runs on a hosted runner, and a push-triggered heavy check would never report on the queue path, so
+# as a required check it would only time the queue out. Heavy evidence reaches the queue later as a
+# record attest-verify can check (step 4).
+#
+# The remaining CI gates (specs/factory-step3-v1 TB11, ticket T30): `attest-verify` (the node's attest
+# note) and `flaky` (the quarantine list's expiry). There is no bug-scan job: ubs's license rider
+# excludes Anthropic and anyone acting for it, and the spec wants ubs and aislop together
+# (records/TB0.md (c); the spec's HANDOFF carries the question). skills-scan is not here and not
+# required: skills-janitor.yml says why (merge:G18).
+#
+# `depends-on` and `tier-order` (specs/factory-step3-v1 TB8, ticket T27) read the store at the base, or
+# at origin/main when it descends from the base: labeler.yml re-runs a held job once its parent merged
+# or a lower tier turned green, and a re-run replays the original event. tier-order reads other PRs'
+# runs and jobs (`actions: read`).
+name: gates
+on:
+  pull_request:
+    branches: [main]
+  merge_group:
+  workflow_call:
+    inputs:
+      pr: { type: string, required: true, description: "the PR number the queue commit merges" }
+      base: { type: string, required: true, description: "main's sha the queue commit is built on" }
+      head: { type: string, required: true, description: "the queue commit (factory-queue/pr-<n>)" }
+concurrency:
+  group: gates-${{ inputs.pr && format('queue-{0}', inputs.pr) || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+  pull-requests: read
+  actions: read
+  security-events: write
+env:
+  GATE_BASE: ${{ inputs.base || github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+  GATE_HEAD: ${{ inputs.head || github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+  GATE_QUEUE_PR: ${{ inputs.pr }}
+jobs:
+  context:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: "${{ env.GATE_HEAD }}", fetch-depth: 0 }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: "${{ env.GATE_BASE }}", path: .base }
+      - name: base, head, PR, ticket and class (exit 2 refuses the PR)
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: ./.base/factory/bin/lib/gate-context.sh
+  build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: "${{ env.GATE_HEAD }}", fetch-depth: 0 }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: "${{ env.GATE_BASE }}", path: .base }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with: { node-version: 22 }
+      # The shellcheck `make lint` runs (join.sh SHELLCHECK_PIN); the runner's own is older, so the
+      # step fails unless the pinned one is first on PATH.
+      - name: shellcheck 0.11.0 (shellcheck-py 0.11.0.1)
+        run: |
+          pipx install shellcheck-py==0.11.0.1
+          shellcheck --version | grep -qx 'version: 0.11.0'
+      # `make lint` refuses to run without actionlint (ci:G18); actionlint-py wraps the release binary.
+      - name: actionlint 1.7.12 (actionlint-py 1.7.12.24)
+        run: |
+          pipx install actionlint-py==1.7.12.24
+          actionlint -version | head -n 1 | grep -qx '1.7.12'
+      - name: the base's fleet.gate commands, exactly as fleet runs them on the node (I16, I17)
+        run: ./.base/factory/bin/build-test.sh
+  rails-proof:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: "${{ env.GATE_HEAD }}", fetch-depth: 0 }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: "${{ env.GATE_BASE }}", path: .base }
+      - name: no path of BASE...HEAD touches a rail of the base's ticket
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: ./.base/factory/bin/rails-proof.sh
+  scope:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: "${{ env.GATE_HEAD }}", fetch-depth: 0 }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: "${{ env.GATE_BASE }}", path: .base }
+      - name: BASE...HEAD ⊆ the base's ticket scope (fleet's globs; never .adlc/**)
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: ./.base/factory/bin/scope-check.sh
+  tamper:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: "${{ env.GATE_HEAD }}", fetch-depth: 0 }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: "${{ env.GATE_BASE }}", path: .base }
+      # The node's minor (lib/diff-gates.sh DG_TAMPERGUARD_PYTHON) and pin (DG_TAMPERGUARD_PIN).
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with: { python-version: "3.14" }
+      - name: tamperguard 0.2.0 on the node's Python minor
+        run: pipx install --python python3.14 tamperguard==0.2.0
+      - name: tamperguard --range BASE...HEAD --json (a parsed tamper verdict fails; any other error too)
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: ./.base/factory/bin/tamper-check.sh
+  # On every path (I18): base-ref/head-ref are what the action reads for any event but pull_request
+  # (its README: "only used for event types other than pull_request and pull_request_target").
+  dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/dependency-review-action@2031cfc080254a8a887f58cffee85186f0e49e48 # v4.9.0
+        with: { base-ref: "${{ env.GATE_BASE }}", head-ref: "${{ env.GATE_HEAD }}" }
+  commit-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: "${{ env.GATE_HEAD }}", fetch-depth: 0 }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: "${{ env.GATE_BASE }}", path: .base }
+      - name: Signed-off-by + Assisted-by trailers on every commit of a ticket branch
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: ./.base/factory/bin/commit-check.sh
+  # A ticket PR waits until every parent (a ticket of the base store with an edge to it) is completed
+  # there; the PR body is never read (merge:G3, ci:G9).
+  depends-on:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: "${{ env.GATE_HEAD }}", fetch-depth: 0 }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: "${{ env.GATE_BASE }}", path: .base }
+      - name: every parent of the base's ticket is completed in the base store (exit 2 holds, naming them)
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: ./.base/factory/bin/depends-check.sh
+  # A tier-n ticket PR waits while an approved, green, open ticket PR of a lower tier exists (merge:G5,
+  # ci:G10); within a tier the queue keeps first-green order (TB9).
+  tier-order:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: "${{ env.GATE_HEAD }}", fetch-depth: 0 }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: "${{ env.GATE_BASE }}", path: .base }
+      - name: no approved, green, open ticket PR of a lower tier (exit 2 waits, naming them)
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: ./.base/factory/bin/tier-order.sh
+  # A PR touching .adlc/** (the desk's, or any other): the store it would put on main lints, its
+  # manifest chain only grows from main, and every ticket it adds or changes carries its current
+  # `ready` records (specs/factory-step3-v1 TB7, ticket T26). Any other PR passes at once.
+  desk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: "${{ env.GATE_HEAD }}", fetch-depth: 0 }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: "${{ env.GATE_BASE }}", path: .base }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with: { node-version: 22 }
+      - name: make tickets, adlc ticket doctor, the manifest chain and the ready records (the base's desk-gates.sh)
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: ./.base/factory/bin/desk-gates.sh --check
+  # Two distinct code-owner approvals, on the PR's current head, for a PR touching factory/**, .adlc/**,
+  # .github/**, .claude/** or CODEOWNERS (ci:G12, merge:G6; GitHub counts one owner per path).
+  # reviews.yml re-runs it on every review.
+  owners:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: "${{ env.GATE_HEAD }}", fetch-depth: 0 }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: "${{ env.GATE_BASE }}", path: .base }
+      - name: two distinct owner approvals on the factory's own paths (exit 2 names each short path)
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: ./.base/factory/bin/owners-check.sh
+  # The kill switch's asymmetry (ADR-0004 C + D; ci:G11, merge:G17): removing factory/HALT needs two
+  # owner approvals; adding it needs none, and halt.yml commits it with the App, never through the queue.
+  halt-guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: "${{ env.GATE_HEAD }}", fetch-depth: 0 }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: "${{ env.GATE_BASE }}", path: .base }
+      - name: a PR removing factory/HALT has two owner approvals on its head
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: ./.base/factory/bin/halt-guard.sh
+  # The node's gate manifest (specs/factory-step3-v1 TB11, ticket T30; ADR-0007 decision 9): the attest note on
+  # the PR head under refs/notes/factory-attest, recomputed here (rails, scope, tamper verdicts, the
+  # gate command list, the trailers). No `needs:`: a required job skipped by a failed need reports
+  # success (records/TB0.md (b)), so it runs on its own and reports its own verdict.
+  attest-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: "${{ env.GATE_HEAD }}", fetch-depth: 0 }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: "${{ env.GATE_BASE }}", path: .base }
+      # The tamper verdict is recomputed with the tamper job's pin and Python minor.
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with: { python-version: "3.14" }
+      - name: tamperguard 0.2.0 on the node's Python minor
+        run: pipx install --python python3.14 tamperguard==0.2.0
+      - name: the attest note on the PR head agrees with what CI recomputes (a missing note fails)
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: ./.base/factory/bin/attest-verify.sh
+  # No quarantined test outlives its expiry (ci:G15): the quarantine list that lands (the base's, or
+  # the head's when the PR changes it) has no expired or malformed entry. The JUnit-history classifier
+  # is step 4 (flaky-test-detective has no pinned release, records/TB0.md (c)).
+  flaky:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: "${{ env.GATE_HEAD }}", fetch-depth: 0 }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: "${{ env.GATE_BASE }}", path: .base }
+      - name: factory/policy/quarantine.json has no expired entry
+        run: ./.base/factory/bin/flaky-check.sh --base "$GATE_BASE" --head "$GATE_HEAD"
