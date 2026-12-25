@@ -1,7 +1,8 @@
 # ADR-0006: A temporary bwrap shim so fleet 1.12.0's sandboxes can run a shell
 
 - Status: accepted 2026-10-25 (ruling Q1 of `specs/factory-step2-v1/RULINGS.md`; ticket T12); amended 2026-12-25
-  (a PID namespace for every room, below)
+  (a PID namespace for every room, below), and again the same day by
+  [ADR-0008](0008-workshop-folder-and-its-gate.md) (private folders and the list of changed paths)
 - Date: 2026-10-25
 - Deciders: the owner. The loop `specs/factory-step2-followups-v1` drafted it under ticket T12.
 
@@ -49,8 +50,8 @@ read-only system roots only and retires when a fixed fleet is pinned.
      the source, and a `--symlink` would dangle inside the sandbox.
 
    bwrap mounts in argv order and a later mount wins, so every mount fleet passed still lands on top
-   of the shim's. Only `--ro-bind`, `--symlink` and `--unshare-pid` are ever added: no writable bind, no
-   network flag, no other namespace flag, nothing of fleet's dropped or moved. An argv the shim cannot
+   of the shim's. Only `--ro-bind`, `--symlink`, `--unshare-pid` and, since ADR-0008, a `/dev`, `/proc` and
+   `/tmp` of the room's own are ever added: no writable bind, no network flag, no other namespace flag, nothing of fleet's dropped or moved. An argv the shim cannot
    read (`--help`, `--version`, `--args FD`, an option bwrap 0.9.0 does not have, a truncated option)
    passes through unchanged. The transformation is idempotent. On the four argv shapes fleet 1.12.0 builds
    (`tests/fixtures/bwrap-shim/`, captured from the real modules by `capture.sh`), it adds all eight
@@ -101,6 +102,10 @@ A room can still signal its own processes. When its command ends, the room's fir
 and the kernel then ends all that is left in the room: nothing that a test started in the background
 stays behind.
 
+ADR-0008 added three things to what the shim gives a room: `--dev /dev`, `--proc /proc` and `--tmpfs /tmp`
+where fleet mounts none, `/etc/alternatives` read-only, and the list of changed paths at
+`/run/factory/changed-paths`. The counts in point 2 above are those of before.
+
 ### Removal (I13): when a fleet that fixes #1266 is pinned
 
 0. **The shim goes only when a room that fleet itself builds cannot signal a process outside, and a
@@ -109,6 +114,8 @@ stays behind.
    shim adds nothing, so it looks at fleet's own room. Red: do not merge the re-pin. Keep fleet 1.12.0, or
    let the shim (its pin and run.sh's) give the new fleet's rooms the flag. The test stays when the shim
    goes.
+   The same holds for ADR-0008: without the shim a room has no list of changed paths, and `make test` runs
+   the full suite for every build. Before the shim goes, something else must bring that list.
 1. Re-pin fleet (`@adlc/cli@<fixed>`) in run.sh's fleet command, join.sh's install plan, the Makefile
    targets and wherever else `1.12.0` is the fleet pin. From that moment run.sh builds no shim
    directory and the shim is inert, its PID namespace too (step 0), so the steps below are cleanup, not

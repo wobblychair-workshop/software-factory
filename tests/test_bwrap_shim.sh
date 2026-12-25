@@ -38,6 +38,7 @@ JQ_DEFS='
                  "--bind-data", "--file", "--tmpfs", "--dir", "--dev", "--mqueue", "--proc"))] | sort;
   def net: [ops[] | select(.[0] | IN("--unshare-net", "--share-net", "--unshare-all"))] | sort;
   def ns: [ops[] | select(.[0] | test("^--(unshare-|share-net$|userns|pidns|disable-userns|assert-userns-disabled)"))] | sort;
+  def private: [["--dev", "/dev"], ["--proc", "/proc"], ["--tmpfs", "/tmp"]];
   def pidns: any(ops[]; .[0] | IN("--unshare-pid", "--unshare-all"));
 '
 
@@ -47,7 +48,7 @@ roots() {  # three host layouts under $WORLD/root-*
   mkdir -p "$r/usr/bin" "$r/usr/sbin" "$r/usr/lib" "$r/usr/lib64" "$r/etc/ssl/certs" "$r/run"
   ln -s usr/bin "$r/bin"; ln -s usr/sbin "$r/sbin"; ln -s usr/lib "$r/lib"; ln -s usr/lib64 "$r/lib64"
   echo 'nameserver 10.0.0.1' >"$r/run/resolv.conf"; ln -s ../run/resolv.conf "$r/etc/resolv.conf"
-  echo '127.0.0.1 localhost' >"$r/etc/hosts"
+  echo '127.0.0.1 localhost' >"$r/etc/hosts"; mkdir "$r/etc/alternatives"
   r="$WORLD/root-classic"
   mkdir -p "$r/usr/bin" "$r/bin" "$r/sbin" "$r/lib" "$r/etc/ssl"
   echo 'nameserver 10.0.0.1' >"$r/etc/resolv.conf"; echo '127.0.0.1 localhost' >"$r/etc/hosts"
@@ -84,9 +85,10 @@ i12() {  # i12 <in> <out>: the I12 verdict, "ok" or the first broken clause
     | (if $in | pidns then [] else [["--unshare-pid"]] end) as $pid
     | if $n < 0 or $out[$n:] != $in then "fleet argv dropped or moved"
       elif any($ins | ops[]; length != arity[.[0]] + 1) then "insertion is not whole options"
-      elif any($ins | ops[]; .[0] | IN("--ro-bind", "--symlink", "--unshare-pid") | not) then "an insertion other than --ro-bind/--symlink/--unshare-pid"
+      elif any($ins | ops[]; (.[0] | IN("--ro-bind", "--symlink", "--unshare-pid")) or IN(private[]) | not) then "an insertion that is not allowed"
       elif any($ins | ops[]; .[0] == "--ro-bind" and .[1] != .[2]) then "a --ro-bind that moves a path"
-      elif ($in | writes) != ($out | writes) then "write mounts differ"
+      elif ([$in, $ins | ops[]] | any(private[] as $p | ([.[] | select(.[0:1] + .[-1:] == $p or (.[0] | IN("--bind", "--ro-bind", "--dev-bind")) and .[-1] == $p[1])] | length); . > 1)) then "a private folder over a mount of fleet"
+      elif (($in | writes) + [$ins | ops[] | select(IN(private[]))] | sort) != ($out | writes) then "write mounts differ"
       elif ($in | net) != ($out | net) then "network flags differ"
       elif ($out | pidns | not) then "a room without a PID namespace"
       elif (($in | ns) + $pid | sort) != ($out | ns) then "namespace flags differ"
@@ -124,8 +126,11 @@ case_i12() {
   # the checker itself catches each broken clause
   in="$(args_of canary)"
   check "  checker: a dropped fleet argument" eq "$(i12 "$in" "$(jq -c 'del(.[0])' <<<"$in")")" "fleet argv dropped or moved"
-  check "  checker: a writable bind" eq "$(i12 "$in" "$(jq -c '["--bind", "/usr", "/usr"] + .' <<<"$in")")" "an insertion other than --ro-bind/--symlink/--unshare-pid"
-  check "  checker: a network flag" eq "$(i12 "$in" "$(jq -c '["--share-net"] + .' <<<"$in")")" "an insertion other than --ro-bind/--symlink/--unshare-pid"
+  check "  checker: a writable bind" eq "$(i12 "$in" "$(jq -c '["--bind", "/usr", "/usr"] + .' <<<"$in")")" "an insertion that is not allowed"
+  check "  checker: a network flag" eq "$(i12 "$in" "$(jq -c '["--share-net"] + .' <<<"$in")")" "an insertion that is not allowed"
+  check "  checker: a private folder at another place" eq "$(i12 "$in" "$(jq -c '["--tmpfs", "/usr"] + .' <<<"$in")")" "an insertion that is not allowed"
+  check "  checker: a private folder where fleet mounts one" \
+    eq "$(i12 "$(args_of bounded-model)" "$(args_of bounded-model | jq -c '["--tmpfs", "/tmp"] + .')")" "a private folder over a mount of fleet"
   check "  checker: half an option" eq "$(i12 "$in" "$(jq -c '["--ro-bind", "/usr"] + .' <<<"$in")")" "insertion is not whole options"
   check "  checker: no PID namespace" eq "$(i12 "$in" "$in")" "a room without a PID namespace"
   check "  checker: a second PID flag where fleet has one" \
@@ -136,30 +141,31 @@ case_i12() {
 
 case_inserts() {
   setup
-  check "canary, merged usr: a PID namespace, /usr bound, /bin /sbin /lib /lib64 as symlinks, the /etc files bound" \
+  check "canary, merged usr: a PID namespace, /usr bound, /bin /sbin /lib /lib64 as symlinks, the /etc files bound, a /dev, /proc and /tmp of its own" \
     eq "$(inserted "$(args_of canary)" "$(shim_argv merged 1.12.0 "$(args_of canary)")")" \
-       '["--unshare-pid","--ro-bind","/usr","/usr","--symlink","usr/bin","/bin","--symlink","usr/sbin","/sbin","--symlink","usr/lib","/lib","--symlink","usr/lib64","/lib64","--ro-bind","/etc/ssl","/etc/ssl","--ro-bind","/etc/resolv.conf","/etc/resolv.conf","--ro-bind","/etc/hosts","/etc/hosts"]'
+       '["--unshare-pid","--ro-bind","/usr","/usr","--symlink","usr/bin","/bin","--symlink","usr/sbin","/sbin","--symlink","usr/lib","/lib","--symlink","usr/lib64","/lib64","--ro-bind","/etc/ssl","/etc/ssl","--ro-bind","/etc/resolv.conf","/etc/resolv.conf","--ro-bind","/etc/hosts","/etc/hosts","--ro-bind","/etc/alternatives","/etc/alternatives","--dev","/dev","--proc","/proc","--tmpfs","/tmp"]'
   check "  the symlinked /etc/resolv.conf is bound through, never re-made as a symlink" \
     eq "$(shim_argv merged 1.12.0 "$(args_of canary)" | jq -c '[index("/etc/resolv.conf"), .[index("/etc/resolv.conf") - 1]]')" '[20,"--ro-bind"]'
-  check "repo-command, merged usr: the same eight paths" \
-    eq "$(inserted "$(args_of repo-command)" "$(shim_argv merged 1.12.0 "$(args_of repo-command)")" | jq -c '.[1:] | [.[range(2; length; 3)]]')" \
-       '["/usr","/bin","/sbin","/lib","/lib64","/etc/ssl","/etc/resolv.conf","/etc/hosts"]'
-  check "bounded-model, merged usr: only /bin and /sbin (fleet already binds its SYSTEM_ROOTS)" \
+  check "repo-command, merged usr: the same nine paths, then the private folders" \
+    eq "$(inserted "$(args_of repo-command)" "$(shim_argv merged 1.12.0 "$(args_of repo-command)")" | jq -c '.[1:-6] | [.[range(2; length; 3)]]')" \
+       '["/usr","/bin","/sbin","/lib","/lib64","/etc/ssl","/etc/resolv.conf","/etc/hosts","/etc/alternatives"]'
+  check "bounded-model, merged usr: only /bin, /sbin and /etc/alternatives (fleet binds its SYSTEM_ROOTS and its own /dev, /proc and /tmp)" \
     eq "$(inserted "$(args_of bounded-model)" "$(shim_argv merged 1.12.0 "$(args_of bounded-model)")")" \
-       '["--symlink","usr/bin","/bin","--symlink","usr/sbin","/sbin"]'
+       '["--symlink","usr/bin","/bin","--symlink","usr/sbin","/sbin","--ro-bind","/etc/alternatives","/etc/alternatives"]'
   check "host-read: no path (it binds / already), only the PID namespace" \
     eq "$(shim_argv merged 1.12.0 "$(args_of host-read)")" "$(args_of host-read | jq -c '["--unshare-pid"] + .')"
   check "canary, classic /bin directory: /usr, /lib and the /etc files bound; /bin /sbin are not system roots" \
-    eq "$(inserted "$(args_of canary)" "$(shim_argv classic 1.12.0 "$(args_of canary)")" | jq -c '.[1:] | [.[range(2; length; 3)]]')" \
+    eq "$(inserted "$(args_of canary)" "$(shim_argv classic 1.12.0 "$(args_of canary)")" | jq -c '.[1:-6] | [.[range(2; length; 3)]]')" \
        '["/usr","/lib","/etc/ssl","/etc/resolv.conf","/etc/hosts"]'
-  check "canary, a box with none of the paths: only the PID namespace" \
-    eq "$(shim_argv bare 1.12.0 "$(args_of canary)")" "$(args_of canary | jq -c '["--unshare-pid"] + .')"
+  check "canary, a box with none of the paths: only the PID namespace and the private folders" \
+    eq "$(shim_argv bare 1.12.0 "$(args_of canary)")" \
+       "$(args_of canary | jq -c '["--unshare-pid","--dev","/dev","--proc","/proc","--tmpfs","/tmp"] + .')"
   rm "$WORLD/root-merged/run/resolv.conf"
   check "a dangling /etc/resolv.conf is skipped" \
     eq "$(shim_argv merged 1.12.0 "$(args_of canary)" | jq 'index("/etc/resolv.conf")')" null
   check "a path fleet mounts itself is skipped (trailing slash and doubled slashes are the same path)" \
     eq "$(shim_argv merged 1.12.0 '["--tmpfs", "//etc//ssl/", "--", "true"]' | jq -c '[.[] | select(test("etc"))]')" \
-       '["/etc/hosts","/etc/hosts","//etc//ssl/"]'
+       '["/etc/hosts","/etc/hosts","/etc/alternatives","/etc/alternatives","//etc//ssl/"]'
   check "  so is every path when fleet binds /" eq "$(shim_argv merged 1.12.0 '["--bind", "/", "/", "true"]')" '["--unshare-pid","--bind","/","/","true"]'
   check "an argv with no -- (the command is the first non-option) still gets the flag and the binds" \
     eq "$(shim_argv merged 1.12.0 '["--unshare-net", "/bin/sh", "-c", "--tmpfs /usr"]' | jq -c '.[0:4]')" '["--unshare-pid","--ro-bind","/usr","/usr"]'
@@ -242,6 +248,64 @@ case_exec() {
   check "  no real bwrap on PATH: exit 127, named" eq "$RC $ERR" "127 bwrap-shim: no real bwrap on PATH"
 }
 
+# The list of changed paths (ADR-0008): made on the host from the clone, mounted read-only, and only for
+# a room that opens in a worktree of that clone.
+case_changed_list() {
+  setup
+  local c="$WORLD/clone" base="$WORLD/shim:$WORLD/real:$PATH" list
+  export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
+  room() {  # room <folder> [bwrap args...]: a repo-command room that opens there; sets GOT
+    local d="$1"; shift
+    : >"$WORLD/real.log"
+    PATH="$base" FACTORY_SHIM_ROOT="$WORLD/root-merged" bwrap --unshare-net "$@" --chdir "$d" --bind "$d" "$d" -- true >/dev/null 2>"$WORLD/err"
+    GOT="$(command cat "$WORLD/real.log")"
+  }
+  at() { jq -r 'index("/run/factory/changed-paths") as $i | if $i == null then "none" else "\(.[$i - 2]) \(.[$i - 1])" end' <<<"$GOT"; }
+  git init -q -b main "$c"
+  mkdir -p "$c/old"; echo a >"$c/old/a"; echo b >"$c/b"
+  git -C "$c" add -A; git -C "$c" commit -qm base
+  git -C "$c" update-ref refs/remotes/origin/main HEAD
+  git -C "$c" worktree add -q -b fleet/t "$c/.worktrees/T/.worktrees/fleet-t-gate"
+  local w="$c/.worktrees/T/.worktrees/fleet-t-gate"
+  mkdir -p "$w/workshop/toy"; echo x >"$w/workshop/toy/run.sh"; chmod +x "$w/workshop/toy/run.sh"
+  ln -s /etc/passwd "$w/workshop/toy/link"; git -C "$w" mv old/a a
+  git -C "$w" add -A; git -C "$w" commit -qm change
+  room "$w"
+  check "no clone named beside the link: no list" eq "$(at)" none
+  echo "$c" >"$WORLD/shim/clone"
+  room "$w"
+  list="$WORLD/shim/changed-$(git -C "$w" rev-parse HEAD)"
+  check "a room that opens in a worktree of the clone: the list, read-only" eq "$(at)" "--ro-bind $list"
+  check "  it names both commits, each path with its mode (a moved file under both names), and its own end" \
+    eq "$(command cat "$list")" "factory-changed-paths 1 $(git -C "$c" rev-parse main) $(git -C "$w" rev-parse HEAD)
+100644 a
+000000 old/a
+120000 workshop/toy/link
+100755 workshop/toy/run.sh
+end 4"
+  check "  every other argument is as without it" \
+    eq "$(jq -c 'index("/run/factory/changed-paths") as $i | .[0:$i - 2] + .[$i + 1:]' <<<"$GOT")" \
+       "$(FACTORY_SHIM_ROOT="$WORLD/root-merged" "$SHIM" argv 1.12.0 --unshare-net --chdir "$w" --bind "$w" "$w" -- true)"
+  check "  nothing is left beside it" eq "$(cd "$WORLD/shim" && ls | sed 's/^changed-.*/changed/' | tr '\n' ' ')" "bwrap changed clone fleet-pin "
+  mkdir -p "$w/../other"; git -C "$w/../other" init -q
+  room "$w/../other"
+  check "a folder that is no worktree of the clone (the model's is cut from the mirror): no list" eq "$(at)" none
+  echo "gitdir: $w/../other/.git" >"$w/.git"
+  room "$w"
+  check "a .git that a build's test wrote again changes nothing: the clone says what the worktree holds" eq "$(at)" "--ro-bind $list"
+  room "$w" --tmpfs /run
+  check "a /run of fleet's own: no list" eq "$(at)" none
+  echo 1.13.0 >"$WORLD/shim/fleet-pin"; room "$w"
+  check "another pin: no list" eq "$(at)" none
+  echo 1.12.0 >"$WORLD/shim/fleet-pin"
+  git -C "$c" update-ref -d refs/remotes/origin/main; room "$w"
+  check "a clone with no origin/main: no list, and the room starts" eq "$(at) $(jq 'length > 20' <<<"$GOT")" "none true"
+  git -C "$c" update-ref refs/remotes/origin/main main
+  git -C "$c" worktree add -q -b odd "$c/.worktrees/odd"; echo x >"$c/.worktrees/odd/$(printf 'a\n100644 b')"
+  git -C "$c/.worktrees/odd" add -A; git -C "$c/.worktrees/odd" commit -qm odd; room "$c/.worktrees/odd"
+  check "a path with a newline in it could forge a line: no list" eq "$(at)" none
+}
+
 case_left_alone() {
   setup
   local a
@@ -253,7 +317,7 @@ case_left_alone() {
     eq "$(shim_argv merged 1.12.0 '["--overlay-src", "/x", "--", "true"]' 2>&1 >/dev/null)" \
        "bwrap-shim: unknown bwrap option --overlay-src; argv passed through unchanged"
   check "no argument: the flag and the binds alone (the real bwrap then prints its usage)" \
-    eq "$(shim_argv merged 1.12.0 '[]' | jq length)" 25
+    eq "$(shim_argv merged 1.12.0 '[]' | jq length)" 34
 }
 
 case_probe() {
@@ -264,7 +328,7 @@ case_probe() {
     eq "$(jq -c '[.fleet_pin, .bwrap, .merged_usr, .ready]' <<<"$p")" "[\"1.12.0\",\"$WORLD/real/bwrap\",true,true]"
   check "  each path with what the shim inserts" \
     eq "$(jq -c '[.paths[] | "\(.path):\(.host):\(.insert)\(if .target then ":" + .target else "" end)"]' <<<"$p")" \
-       '["/usr:directory:ro-bind","/bin:symlink:symlink:usr/bin","/sbin:symlink:symlink:usr/sbin","/lib:symlink:symlink:usr/lib","/lib64:symlink:symlink:usr/lib64","/etc/ssl:directory:ro-bind","/etc/resolv.conf:symlink:ro-bind","/etc/hosts:file:ro-bind"]'
+       '["/usr:directory:ro-bind","/bin:symlink:symlink:usr/bin","/sbin:symlink:symlink:usr/sbin","/lib:symlink:symlink:usr/lib","/lib64:symlink:symlink:usr/lib64","/etc/ssl:directory:ro-bind","/etc/resolv.conf:symlink:ro-bind","/etc/hosts:file:ro-bind","/etc/alternatives:directory:ro-bind"]'
   p="$(PATH="$WORLD/real:$WORLD/sys" FACTORY_SHIM_ROOT="$WORLD/root-classic" "$SHIM" probe)"
   check "probe, classic /bin: not merged usr, still ready; /bin is not a system root" \
     eq "$(jq -c '[.merged_usr, .ready, (.paths[] | select(.path == "/bin") | .why)]' <<<"$p")" '[false,true,"not-a-system-root"]'
@@ -273,7 +337,7 @@ case_probe() {
 }
 
 cd "$REPO_ROOT"
-for c in fixtures i12 inserts pid-namespace idempotent version-gate exec left-alone probe; do
+for c in fixtures i12 inserts pid-namespace idempotent version-gate exec changed-list left-alone probe; do
   run_case "$c"
 done
 [ "$FAILED" = 0 ]

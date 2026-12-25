@@ -228,6 +228,7 @@ if [ "$FLEET_PIN" = 1.12.0 ]; then
   mkdir -p "$SHIM_DIR"
   ln -s "$B/lib/bwrap-shim" "$SHIM_DIR/bwrap"
   printf '%s\n' "$FLEET_PIN" >"$SHIM_DIR/fleet-pin"
+  printf '%s\n' "$CLONE" >"$SHIM_DIR/clone"   # the tests' room sees no git: the shim lists the changed paths (ADR-0008)
   FLEET_ENV=(env "PATH=$SHIM_DIR:$PATH")
 fi
 serial() {  # serial <cmd...>: one at a time per node (governor fetches, git fetch)

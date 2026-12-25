@@ -13,7 +13,7 @@ no coordinator process and no shared API key. Spec: `docs/spec/SPEC-v0.2.txt`.
 
 **The factory itself, through build order steps 1–6, and then open the queue (step 7).**
 The factory is its own first project. Until step 7, the only tickets are `factory/`
-tickets.
+tickets, with one exception: the small builds of C10.
 
 ## Scope
 
@@ -28,6 +28,7 @@ tickets.
 - C7. Prosecution and verification as two pods: findings, then reproduce-or-kill.
 - C8. Merge queue, preview, acceptance, release, as the spec's pods describe them.
 - C9. Distill, calibration, and the static observability page.
+- C10. Small builds that people ask for in the agent tank, each in its own folder under workshop/.
 
 ## Non-goals
 
