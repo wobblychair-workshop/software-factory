@@ -8,14 +8,15 @@ This repo is both the factory and its first project: every change under `factory
 through the full lifecycle before the queue opens to anything else.
 
 The design is [`docs/spec/SPEC-v0.2.txt`](docs/spec/SPEC-v0.2.txt).
-Read it once; nothing below contradicts it.
+Read it once; nothing below contradicts it, except on one point: no member's computer is registered
+as a GitHub Actions runner. Every CI job runs on GitHub's own machines.
 
 The build records of the factory (its folder `specs/` and its first tickets, T1 to T31) are not part of this repo, so a note that names `specs/...` or one of those tickets points to nothing here.
 
 ## Non-negotiables (from the spec)
 
-- **Cheap.** One public GitHub repo, free Actions minutes, self-hosted runners on members'
-  machines for heavy jobs. No paid service, no shared API key.
+- **Cheap.** One public GitHub repo, free Actions minutes on GitHub's own machines. No paid
+  service, no shared API key.
 - **Pull, not push.** Idle nodes claim work. No scheduler, no coordinator, no machine that
   must stay on. Every cross-node service is a GitHub Action or a git branch.
 - **Control flow is code, judgment is models.** No model decides a claim, a gate verdict, a
@@ -26,7 +27,11 @@ The build records of the factory (its folder `specs/` and its first tickets, T1 
 - **Your account stays yours.** Quota cap defaults to 40 % of your window and the node
   sleeps through your working day.
 
-## Joining (build order step 2: built locally, awaiting first join)
+## Joining
+
+Not open for joining yet; members come in through `/tank workshop`.
+
+For a member who came in that way, the wizard is one command in a clone:
 
 ```sh
 git clone https://github.com/wobblychair-workshop/software-factory
@@ -34,8 +39,8 @@ cd software-factory
 claude            # then: /factory:join
 ```
 
-The wizard probes your box, installs the pinned toolchain in safe mode, registers a
-repo-scoped token and runner, and commits your node manifest to the `nodes` branch. It
+The wizard probes your box, installs the pinned toolchain in safe mode, stores the
+repo-scoped token you made, and commits your node manifest to the `nodes` branch. It
 writes nowhere outside the clone and `~/.factory/`. `factory/skills/join/SKILL.md` documents
 every step, and `/factory:run` (`factory/skills/run/`) starts one run loop per slot.
 
@@ -45,7 +50,8 @@ every step, and `/factory:run` (`factory/skills/run/`) starts one run loop per s
 |---|---|
 | `PROJECT.md` | Charter: what, scope, non-goals, done-means, license |
 | `AGENTS.md` | Agent guidance. Untrusted by design; nothing enforced lives here |
-| `CONTRIBUTING.md` | How a human joins; DCO; the `Assisted-by:` trailer |
+| `CONTRIBUTING.md` | The way in; DCO; the `Assisted-by:` trailer |
+| `SECURITY.md` | How to report a vulnerability in private |
 | `CODEOWNERS` | `factory/`, `.adlc/`, `.github/`, `.claude/` need two humans |
 | `factory/VERSION` | Nodes refuse to claim while behind this |
 | `factory/RULES.md` | House rules, printed by the wizard |
@@ -73,7 +79,7 @@ else is long-lived.
 |---|---|---|
 | 1 | Clock + janitor, claim protocol, kill switch | **built; the owner's kit lines open** (`specs/factory-step1-v1`) |
 | 2 | Join wizard and run loop (vetto, Ralon, dcg, cux) | **built (T17–T19); on the dev box the toy ticket is built, reviewed and merged in fleet's sandbox, passes tamperguard under vetto with the claim's rendered policy, and the loop held it at `scope-check-not-built` until step 3 built scope-check; every open ticket declares a rail; awaiting first join** (`specs/factory-step2-v1`, `specs/factory-step2-followups-v1`, `specs/factory-run-calls-v1`) |
-| 3 | CI gates and merge queue with the `Depends-on:` hold | **built (T20–T31); `make sim` walks a ticket from the desk through the mirror, a node claim, a fleet build, the PR, every required gate on `pull_request` and on the first-party serial queue, the `Depends-on:` hold and tier order, the merge, to `completed` on main, plus 40 failure and class scenarios, each judged on the gate that should stop it; on the dev box the toy ticket reaches `pr-ready` on a local bare origin with its one trailered commit and attest note; the owner's kit lines open (the App, branch protection, the runner, the first live run)** (`specs/factory-step3-v1`) |
+| 3 | CI gates and merge queue with the `Depends-on:` hold | **built (T20–T31); `make sim` walks a ticket from the desk through the mirror, a node claim, a fleet build, the PR, every required gate on `pull_request` and on the first-party serial queue, the `Depends-on:` hold and tier order, the merge, to `completed` on main, plus 40 failure and class scenarios, each judged on the gate that should stop it; on the dev box the toy ticket reaches `pr-ready` on a local bare origin with its one trailered commit and attest note; the owner's kit lines open (the App, branch protection, the first live run)** (`specs/factory-step3-v1`) |
 | 4 | Rail author charter, prosecution CLI, verifier wrapper, summoner, digest | queued |
 | 5 | Preview, behavior diff, release | queued |
 | 6 | Distill, calibration, observability page | queued |

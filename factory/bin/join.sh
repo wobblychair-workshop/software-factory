@@ -25,8 +25,8 @@
 #                checked against the sha256 pinned here, the reviewer's npm tarball checked against
 #                its pinned npm integrity before npm installs it, the npx cache. User space only,
 #                never sudo.
-#   3. register  prints the fine-grained token and self-hosted runner instructions; it never
-#                creates either. --token-file stores a fine-grained token at $FACTORY_HOME/token
+#   3. register  prints the fine-grained token instructions; it never creates the
+#                token. --token-file stores a fine-grained token at $FACTORY_HOME/token
 #                (0600), which $FACTORY_HOME/env exports as GH_TOKEN, so gh and git run as the node;
 #                a classic token is refused. Prints the `cux add --no-alias` line the
 #                owner runs for the governor's quota reading; join never runs it.
@@ -435,7 +435,7 @@ if [ "$json" = 0 ]; then
 fi
 
 # ================================================================================================
-step "3/5 register (by hand; the wizard never creates a token or a runner)"
+step "3/5 register (by hand; the wizard never creates a token)"
 token=""
 if [ -n "$token_file" ]; then
   if [ "$token_file" = - ]; then IFS= read -r token || true
@@ -449,13 +449,11 @@ if [ -n "$token_file" ]; then
 fi
 # The cux line (ruling Q5): the owner runs it; join never runs cux add and never reads, writes or
 # passes the account's credential (cux reads it from the adapter's own login).
-REGISTER="$(jq -cn --arg repo "$REPO" --arg h "$handle" --arg fh "$FH" --argjson given "$([ -n "$token" ] && echo true || echo false)" \
+REGISTER="$(jq -cn --arg repo "$REPO" --arg fh "$FH" --argjson given "$([ -n "$token" ] && echo true || echo false)" \
   --argjson unknown_min "$(budget .governor.unknownStateSleepMinutes)" '
   {token: {url: "https://github.com/settings/personal-access-tokens/new", repository: $repo,
            permissions: {contents: "read and write", issues: "read and write", pull_requests: "read and write", metadata: "read"}, expiry_days: 90,
            ref_patterns: ["ticket/**", "nodes/**", "refs/locks/**", "refs/notes/factory-attest"], store: "\($fh)/token", given: $given},
-   runner: {url: "https://github.com/\($repo)/settings/actions/runners/new", labels: ["factory-node"],
-            command: "./config.sh --url https://github.com/\($repo) --token <registration token from that page> --labels factory-node --name \($h)"},
    quota: {command: "cux add --no-alias", after: ". \($fh)/env", run_by: "owner",
            why: ("the run loop'"'"'s governor (factory/bin/lib/governor.sh) reads `cux usage show` before every claim and never claims on an unknown reading: with no cux account every slot sleeps \($unknown_min) minutes (budget.json governor.unknownStateSleepMinutes) and never claims"),
            no_alias: "the factory counts accounts and never names them, so no alias is taken from the account display name"}}')"
@@ -465,10 +463,7 @@ if [ "$json" = 0 ]; then
          "     Expiration: \(.token.expiry_days) days. It may write only \(.token.ref_patterns | join(", ")): the token form has no ref field,",
          "     so the repo rules hold that line (whether GitHub scopes it is measured at first join).",
          "     Store it: re-run with --apply --token-file <file> (kept at \(.token.store), mode 0600).",
-         "  b. Self-hosted runner, label factory-node: \(.runner.url)",
-         "     \(.runner.command)",
-         "     (in a runner group scoped to this repo when the repo belongs to an organization; --ephemeral if the box can afford it)",
-         "  c. Quota account, run by you after `\(.quota.after)` (the wizard never runs it): \(.quota.command)",
+         "  b. Quota account, run by you after `\(.quota.after)` (the wizard never runs it): \(.quota.command)",
          "     Why: \(.quota.why).",
          "     --no-alias: \(.quota.no_alias). cux reads the account from your claude-code login; the wizard never",
          "     reads, writes or passes that credential."' <<<"$REGISTER"
