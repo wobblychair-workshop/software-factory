@@ -28,3 +28,13 @@ folder's `test.sh` and nothing else ([ADR-0008](../docs/adr/0008-workshop-folder
 
 So a test can pass in one place and fail in the other: one that needs the network passes on the runner and fails in
 the room, and one that needs a tool of the computer can do the opposite. Both must be green.
+
+## What is searched before a build is public
+
+Before the computer that built it sends anything, the factory searches the build for secrets
+([ADR-0009](../docs/adr/0009-secret-scan.md)): the member's own logins, the known forms of keys and tokens, and long
+random strings. A binary file, a symlink and a file over 100 KB stop a build too. Then nothing is sent, and a person
+looks at it.
+
+**This finds accidents and simple tricks, not everything.** A secret in a clever code gets through, for example each
+letter written as a number. So read a build as something that nobody has cleared.

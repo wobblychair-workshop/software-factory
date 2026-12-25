@@ -68,7 +68,7 @@
 #                                   commands, the tests fleet ran, the three verdicts and hashes.
 #                                   Check this node still holds the
 #                                   lock (heartbeat.sh dry run; gone or another node's →
-#                                   lock-lost, no push, node:G13), push that same sha to
+#                                   lock-lost, no push, node:G13), search it for secrets (below), push that same sha to
 #                                   ticket/<id>/<handle> and the note to refs/notes/factory-attest
 #                                   in one atomic push (lib/run.sh run_push_attested; CI's
 #                                   attest-verify recomputes it), open the PR, comment; then hand the claim
@@ -96,7 +96,10 @@
 #   then the worktree and its mirror are removed (except while paused). A mirror that cannot be
 #   built → reason mirror-failed, release, comment, stop the slot (exit 1). Every push (success,
 #   pause, desk) first checks the lock is still this node's; a lost lock is lock-lost: nothing
-#   pushed, labeled or commented, the claim is someone else's now.
+#   pushed, labeled or commented, the claim is someone else's now. Then secret-scan.sh searches
+#   all that the push would make public (ADR-0009). A hit: nothing pushed, the reason is the kind of
+#   hit (secret-<...>, never the value), comment, label needs-desk, release; a paused claim ends
+#   there too. It could not look: secret-scan-error, nothing pushed, release, stop the slot (exit 1).
 #
 # Labeling needs-desk: the result comment ends in the needs-desk marker (lib/desk-marker.sh: ticket,
 # the Issue's Ticket-Hash at claim time, reason, handle), written before the label, and the one
@@ -131,7 +134,7 @@ PROG=run
 # shellcheck source=factory/bin/lib/attest.sh
 . "$(dirname "$0")/lib/attest.sh"
 
-usage() { sed -n '2,116p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 1; }
+usage() { sed -n '2,121p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 1; }
 
 slot="" apply=0 once=0 max=0 json=0
 while [ $# -gt 0 ]; do
@@ -333,9 +336,28 @@ push_record() {  # push_record <parent> <outcome> [trailers...]: record commit +
   sha="$(record_commit "$@")" || return 1
   push_sha "$sha"
 }
-push_sha() {  # push_sha <sha>: push it to ticket/<id>/<handle>; sets PUSHED_SHA
+# secret_scan <sha>: secret-scan.sh over everything a push of <sha> would make public (ADR-0009). Both push
+# functions call it first, so no push goes round it. 0 clean; 2 a hit, REASON is its code; 3 it could not look,
+# REASON is secret-scan-error. The value never leaves the script; the log names codes and git objects only.
+secret_scan() {
+  local rc=0 code
+  code="$("$B/secret-scan.sh" --repo "$CLONE" --base refs/remotes/origin/main --head "$1" --known "$REPO $HANDLE" 2>>"$LOGBASE.secret-scan.err")" || rc=$?
+  act secret-scan
+  case "$rc" in
+    0) rec '.secret_scan = "pass"' ;;
+    2) [[ "$code" =~ ^secret-[a-z0-9-]{1,40}$ ]] || code=secret-hit
+       REASON="$code"; rec --arg c "$code" '.secret_scan = $c'; return 2 ;;
+    *) REASON=secret-scan-error; rec '.secret_scan = "error"'; return 3 ;;
+  esac
+}
+secret_stop() {  # secret_stop <rc of a push>: 2 → the desk decides; 3 → released, the slot stops
+  if [ "$1" = 2 ]; then outcome desk; comment desk; label_desk; release_lock; wt_remove; rm -f "$STATE"
+  else outcome released; finish_release 1 0 1; fi
+}
+push_sha() {  # push_sha <sha>: push it to ticket/<id>/<handle>; sets PUSHED_SHA. 1 push failed; 2, 3 secret_scan's
   local sha="$1"
   PUSHED_SHA=""
+  secret_scan "$sha" || return
   if run_push "$sha"; then
     PUSHED_SHA="$sha"; act "push ticket/$TICKET/$HANDLE"
     rec --arg b "ticket/$TICKET/$HANDLE" --arg s "$sha" '.pushed = {branch: $b, sha: $s}'
@@ -343,9 +365,10 @@ push_sha() {  # push_sha <sha>: push it to ticket/<id>/<handle>; sets PUSHED_SHA
     act push-failed; warn "push of ticket/$TICKET/$HANDLE failed (see $LOGBASE.git.err)"; return 1
   fi
 }
-push_attested() {  # push_attested <sha> <note-file>: the branch and its attest note in one atomic push (T30)
+push_attested() {  # push_attested <sha> <note-file>: the branch and its attest note in one atomic push (T30); returns as push_sha
   local sha="$1"
   PUSHED_SHA=""
+  secret_scan "$sha" || return
   if run_push_attested "$sha" "$2" "refs/notes/factory-run/slot-$slot"; then
     PUSHED_SHA="$sha"; act "push ticket/$TICKET/$HANDLE"; act "push $ATTEST_REF"
     rec --arg b "ticket/$TICKET/$HANDLE" --arg s "$sha" '.pushed = {branch: $b, sha: $s}'
@@ -580,7 +603,13 @@ gate_push() {
     2) lock_lost; return ;;
     *) REASON=lock-check-failed; outcome released; finish_release 1 "$UNKNOWN_S"; return ;;
   esac
-  push_attested "$GATE_HEAD" "$note" || { REASON=push-failed; outcome released; finish_release 1 "$UNKNOWN_S"; return; }
+  local prc=0
+  push_attested "$GATE_HEAD" "$note" || prc=$?
+  case "$prc" in
+    0) ;;
+    2|3) secret_stop "$prc"; return ;;
+    *) REASON=push-failed; outcome released; finish_release 1 "$UNKNOWN_S"; return ;;
+  esac
   PR_PENDING="$(jq -cn --arg sha "$PUSHED_SHA" --arg tip "$tip" --arg v "$verdict" --argjson s "$score" --argjson f "$findings" \
     --arg run "$FLEET_RUN" --argjson st "$STRIKES" --arg ah "$(run_sha256 "$note")" --arg af "$ATTEST_FORMAT" \
     '{sha: $sha, tip: $tip, tamperguard: {verdict: $v, score: $s, findings: $f}, fleet_run: $run, strikes: $st,
@@ -687,10 +716,11 @@ rebase_apply() {
 }
 
 on_desk() {  # strikes-exhausted | flail (and a pause past the resume cap)
-  local lrc=0
+  local lrc=0 prc=0
   lock_check || lrc=$?
   if [ "$lrc" = 2 ]; then lock_lost; return; fi
-  push_record "$(worker_tip)" "$REASON" "Fleet-Reason: $REASON" "Fleet-Strikes: $STRIKES" || true
+  push_record "$(worker_tip)" "$REASON" "Fleet-Reason: $REASON" "Fleet-Strikes: $STRIKES" || prc=$?
+  case "$prc" in 2|3) secret_stop "$prc"; return ;; esac   # another failed push is in the ledger, and the claim goes on
   comment desk "${PUSHED_SHA:+ticket/$TICKET/$HANDLE}" "$PUSHED_SHA"
   label_desk
   release_lock; wt_remove; rm -f "$STATE"
@@ -701,10 +731,11 @@ on_pause() {
     rec --argjson m "$MAX_RESUMES" '.note = "resume cap \($m) reached"'
     on_desk; return
   fi
-  local lrc=0
+  local lrc=0 prc=0
   lock_check || lrc=$?
   if [ "$lrc" = 2 ]; then lock_lost; return; fi
-  push_record "$(worker_tip)" "$REASON" "Fleet-Reason: $REASON" "Fleet-Strikes: $STRIKES" || true
+  push_record "$(worker_tip)" "$REASON" "Fleet-Reason: $REASON" "Fleet-Strikes: $STRIKES" || prc=$?
+  case "$prc" in 2|3) secret_stop "$prc"; return ;; esac   # another failed push is in the ledger, and the claim goes on
   if ! heartbeat_lock; then
     REASON=lock-lost; outcome lock-lost; wt_remove; rm -f "$STATE"; return
   fi

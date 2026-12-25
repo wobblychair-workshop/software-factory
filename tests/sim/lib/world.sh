@@ -156,6 +156,12 @@ node_env() {  # call inside a subshell
   export FAKE_FLEET_LOG="$d/fleet.log" FAKE_RALON_LOG="$d/ralon.log" FAKE_VETTO_LOG="$d/vetto.log" FAKE_TAMPERGUARD_LOG="$d/tg.log"
   export FACTORY_ADLC="$ADLC" FACTORY_FLEET="$SIM_FAKES/fleet" FACTORY_SLEEP="$d/bin/nap" FACTORY_FLEET_PIN=1.12.0
   export FAKE_ADLC_LOG="$d/adlc.log" FAKE_GH_USER="$h-owner" FAKE_GH_BOT=0
+  # The node's own login, made up: run.sh compares each push with it (secret-scan.sh, ADR-0009).
+  export HOME="$d/home"; unset GH_TOKEN GITHUB_TOKEN
+  if [ ! -e "$HOME/.claude/.credentials.json" ]; then
+    mkdir -p "$HOME/.claude"
+    printf '{"claudeAiOauth": {"accessToken": "made-up/login/of/%s"}}\n' "$h" >"$HOME/.claude/.credentials.json"
+  fi
   export GIT_AUTHOR_NAME="$h-owner" GIT_AUTHOR_EMAIL="$h-owner@sim.invalid" GIT_COMMITTER_NAME="$h-owner" GIT_COMMITTER_EMAIL="$h-owner@sim.invalid"
   export PATH="$d/bin:$SIM/bin:$SIM_FAKES:$PATH"
   unset FAKE_FLEET_REASON FAKE_FLEET_REASONS FAKE_FLEET_STRIKES FACTORY_HANDLE

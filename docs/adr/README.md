@@ -14,3 +14,4 @@ directory once the desk adopts it; until then, copy `0003-chassis.md` as the tem
 | [0006](0006-bwrap-shim-for-fleet-1-12-0.md) | A temporary bwrap shim for fleet 1.12.0: the canary (#1266) and a PID namespace for the tests' room; retires with a fleet that has both | accepted |
 | [0007](0007-merge-queue.md) | The merge queue: GitHub's when the repo has one, else a first-party serial queue; ejection and the rebase strike | accepted |
 | [0008](0008-workshop-folder-and-its-gate.md) | Small builds land in `workshop/<name>/`, and `make test` runs the gate that fits the change; the tests' room gets a `/dev`, `/proc` and `/tmp` of its own | accepted |
+| [0009](0009-secret-scan.md) | What a push would make public is searched for secrets first, on the node; CI looks for the known forms | accepted |
