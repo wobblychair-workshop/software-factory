@@ -17,16 +17,23 @@
 #                                                  (merged usr)
 #                    /usr /lib /lib64 /etc/ssl     `--ro-bind <p> <p>` when it exists (fleet's own
 #                    /etc/resolv.conf /etc/hosts   SYSTEM_ROOTS, @adlc/fleet 1.12.0
-#                                                  lib/bounded-model-plane.mjs). A symlinked file
-#                                                  such as WSL's /etc/resolv.conf is bound through:
-#                                                  bwrap follows the source
+#                    /etc/alternatives             lib/bounded-model-plane.mjs; the last one is ours:
+#                                                  awk and others are links through it). A symlinked
+#                                                  file such as WSL's /etc/resolv.conf is bound
+#                                                  through: bwrap follows the source
+#                    /dev /proc /tmp               `--dev`, `--proc`, `--tmpfs`: the room's own, made for
+#                                                  it and gone with it. Without them no git, no
+#                                                  `2>/dev/null` and no mktemp works in there (ADR-0008)
+#                  and, for a room that opens in a worktree of the clone named beside this link
+#                  (`clone`), the list of paths that worktree's commit changes, read-only at
+#                  /run/factory/changed-paths: factory/test.sh reads it (ADR-0008);
 #                  then execs the real bwrap with those arguments followed by fleet's, untouched.
 #   any other pin  execs the real bwrap with fleet's argv unchanged. So does an argv the shim cannot
 #   (or none)      read: --help, --version, --args FD, or an option bwrap 0.9.0 does not have.
 # Prepending is the order rule: bwrap mounts in argv order and a later mount wins, so every mount
-# fleet passed still lands on top of the shim's. Only --ro-bind, --symlink and --unshare-pid are ever
-# added (I12): no writable bind, no network flag, no other namespace flag, nothing of fleet's dropped
-# or moved. The first two show a room what it needs to run a shell; the third only takes reach away.
+# fleet passed still lands on top of the shim's. Only --ro-bind, --symlink, --unshare-pid and the room's
+# own --dev, --proc and --tmpfs are ever added (I12): no writable bind, no network flag, no other
+# namespace flag, nothing of fleet's dropped or moved. Nothing of the computer becomes writable.
 # The real bwrap is the first `bwrap` on PATH that is neither this file nor in this file's directory
 # or the directory it was invoked from. None → exit 127.
 #
@@ -40,9 +47,11 @@ set -euo pipefail
 
 SHIM_PIN=1.12.0
 ROOT="${FACTORY_SHIM_ROOT:-}"
-ORDER=(/usr /bin /sbin /lib /lib64 /etc/ssl /etc/resolv.conf /etc/hosts)
+ORDER=(/usr /bin /sbin /lib /lib64 /etc/ssl /etc/resolv.conf /etc/hosts /etc/alternatives)
 MERGED=" /bin /sbin /lib /lib64 "
-SYSTEM_ROOTS=" /usr /lib /lib64 /etc/ssl /etc/resolv.conf /etc/hosts "
+SYSTEM_ROOTS=" /usr /lib /lib64 /etc/ssl /etc/resolv.conf /etc/hosts /etc/alternatives "
+PRIVATE=(--dev /dev --proc /proc --tmpfs /tmp)
+LIST_AT=/run/factory/changed-paths
 
 # Every option of bwrap 0.9.0 (`bwrap --help`) and how many arguments it takes. MOUNTS are the ones
 # that put something at a destination, their last argument.
@@ -75,6 +84,7 @@ scan() {
   local i=0 n=$# a k
   MOUNTED=()
   PIDNS=0
+  CHDIR=""
   while [ "$i" -lt "$n" ]; do
     a="${v[$i]}"
     case "$a" in
@@ -88,6 +98,7 @@ scan() {
     if [ -z "$k" ]; then echo "bwrap-shim: unknown bwrap option $a; argv passed through unchanged" >&2; return 1; fi
     if [ $((i + k)) -ge "$n" ]; then return 1; fi   # malformed: let the real bwrap say so
     case "$a" in --unshare-pid|--unshare-all) PIDNS=1 ;; esac   # not --pidns: it joins one that exists
+    [ "$a" != --chdir ] || CHDIR="${v[$((i + 1))]}"
     if [[ "$MOUNTS" == *" $a "* ]]; then MOUNTED["$(norm "${v[$((i + k))]}")"]=1; fi
     i=$((i + k + 1))
   done
@@ -102,9 +113,45 @@ plan_for() {  # plan_for <p>: prints `symlink <target>`, `ro-bind`, or `none <wh
   else echo "none absent"; fi
 }
 
+SHIM_LINK_DIR=""   # the folder of the link fleet called, empty when invoked as bwrap-shim
+CHDIR=""   # where the room opens (fleet's --chdir), set by scan
+LIST=""    # the host's file with the changed paths, set by changed_list; empty = the room gets none
+changed_list() {  # changed_list <dir of the link>: for a room that opens in a worktree of the clone
+  # Everything is read from the clone, never from the worktree: a build's test can write there. In doubt
+  # no list is made, and factory/test.sh then runs the full suite. A model's worktree is cut from the
+  # mirror and is no worktree of the clone, so its room gets none.
+  local dir="$1" clone="" here line wt="" head="" base meta p out n=0
+  LIST=""
+  [ -n "$CHDIR" ] && [ -f "$dir/clone" ] && command -v git >/dev/null || return 0
+  read -r clone <"$dir/clone" || return 0   # empty, or cut off before its newline: a doubt
+  here="$(readlink -f -- "$CHDIR")" || return 0
+  local -a g=(env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c core.fsmonitor=false -C "$clone")
+  while IFS= read -r line; do
+    case "$line" in
+      "worktree "*) wt="$(readlink -f -- "${line#worktree }")" || wt="" ;;   # its folder is gone: not this room's
+      "HEAD "*) [ "$wt" != "$here" ] || head="${line#HEAD }" ;;
+    esac
+  done < <("${g[@]}" worktree list --porcelain 2>/dev/null)
+  [[ "$head" =~ ^[0-9a-f]{40}$ ]] || return 0
+  base="$("${g[@]}" merge-base refs/remotes/origin/main "$head" 2>/dev/null)" || return 0
+  out="$dir/changed-$head"
+  "${g[@]}" diff-tree -r -z --raw --no-renames --no-ext-diff --no-textconv "$base" "$head" >"$out.raw" 2>/dev/null || return 0
+  { printf 'factory-changed-paths 1 %s %s\n' "$base" "$head"
+    while IFS= read -r -d '' meta && IFS= read -r -d '' p; do
+      case "$p" in *[![:print:]]*) return 0 ;; esac   # a path that would not be one line: no list
+      meta="${meta#* }"
+      printf '%s %s\n' "${meta%% *}" "$p"
+      n=$((n + 1))
+    done <"$out.raw"
+    printf 'end %s\n' "$n"; } >"$out.tmp"
+  rm -f "$out.raw"
+  mv -f "$out.tmp" "$out"
+  LIST="$out"
+}
+
 OUT=()
 transform() {  # transform <pin> <bwrap args...>: sets OUT
-  local pin="$1" p kind rest
+  local pin="$1" p kind rest i
   shift
   OUT=("$@")
   [ "$pin" = "$SHIM_PIN" ] || return 0
@@ -119,6 +166,13 @@ transform() {  # transform <pin> <bwrap args...>: sets OUT
       ro-bind) ins+=(--ro-bind "$p" "$p") ;;
     esac
   done
+  for ((i = 0; i < ${#PRIVATE[@]}; i += 2)); do
+    [ -n "${MOUNTED[/]:-}${MOUNTED[${PRIVATE[$((i + 1))]}]:-}" ] || ins+=("${PRIVATE[@]:$i:2}")
+  done
+  if [ -n "$SHIM_LINK_DIR" ] && [ -z "${MOUNTED[/]:-}${MOUNTED[/run]:-}" ]; then
+    changed_list "$SHIM_LINK_DIR"
+    [ -z "$LIST" ] || ins+=(--ro-bind "$LIST" "$LIST_AT")
+  fi
   OUT=(${ins[@]+"${ins[@]}"} "$@")
 }
 
@@ -175,6 +229,7 @@ fi
 
 pin=""
 [ ! -f "$(dirname -- "$0")/fleet-pin" ] || read -r pin <"$(dirname -- "$0")/fleet-pin" || true
+SHIM_LINK_DIR="$(cd -P -- "$(dirname -- "$0")" && pwd)"
 real="$(real_bwrap)" || { echo "bwrap-shim: no real bwrap on PATH" >&2; exit 127; }
 transform "$pin" "$@"
 exec "$real" ${OUT[@]+"${OUT[@]}"}

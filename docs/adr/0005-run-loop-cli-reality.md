@@ -353,6 +353,8 @@ factory-step2-followups-v1 asked for. The measurements are in specs/factory-step
    `/etc/alternatives`. The only mounts the shim may add are read-only system roots (I12), so this row
    does not widen it. The choice is the owner's (HANDOFF Q1 of specs/factory-step3-v1). Until then a real ticket fails its
    test gate on a node, and CI runs the same list on a runner, where it passes.
+   (Later: [ADR-0008](0008-workshop-folder-and-its-gate.md) widened it on 2026-12-25. The room has these four, and a
+   small build's own test passes in it. The full suite was not made to pass there.)
 
 ## Amendment 2026-10-26: T25, the claim across an open PR
 

@@ -38,7 +38,7 @@ join_setup() {
   echo '{"permissions": {"defaultMode": "default"}}' >"$HOME/.claude/settings.json"
   echo "Linux version 6.8.0-fake (gcc) #1 SMP" >"$WORLD/root/proc/version"
   printf 'NAME="Ubuntu"\nID=ubuntu\nID_LIKE=debian\n' >"$WORLD/root/etc/os-release"
-  mkdir -p "$WORLD/root/usr/bin" "$WORLD/root/usr/sbin" "$WORLD/root/usr/lib" "$WORLD/root/usr/lib64" "$WORLD/root/etc/ssl"
+  mkdir -p "$WORLD/root/usr/bin" "$WORLD/root/usr/sbin" "$WORLD/root/usr/lib" "$WORLD/root/usr/lib64" "$WORLD/root/etc/ssl" "$WORLD/root/etc/alternatives"
   for t in bin sbin lib lib64; do ln -s "usr/$t" "$WORLD/root/$t"; done
   echo 'nameserver 10.0.0.1' >"$WORLD/root/etc/resolv.conf"; echo '127.0.0.1 localhost' >"$WORLD/root/etc/hosts"
   meminfo 16 12
@@ -507,7 +507,7 @@ case_shim_prereqs() {
        "[0,\"1.12.0\",\"$WORLD/bin/bwrap\",true,true,[]]"
   check "  every host path the shim reads, with what it inserts" \
     eq "$(jq -c '[.probe.sandbox.shim.paths[] | "\(.path) \(.insert // .why)"]' <<<"$OUT")" \
-       '["/usr ro-bind","/bin symlink","/sbin symlink","/lib symlink","/lib64 symlink","/etc/ssl ro-bind","/etc/resolv.conf ro-bind","/etc/hosts ro-bind"]'
+       '["/usr ro-bind","/bin symlink","/sbin symlink","/lib symlink","/lib64 symlink","/etc/ssl ro-bind","/etc/resolv.conf ro-bind","/etc/hosts ro-bind","/etc/alternatives ro-bind"]'
   jn --handle node-a --no-suite
   check "  the report prints a shim line" grep -qF -- "bwrap shim for fleet 1.12.0 (ADR-0006): real bwrap $WORLD/bin/bwrap, ready true, merged usr true; adds /usr /bin->usr/bin" <<<"$OUT"
   rm "$WORLD/root/bin"; mkdir "$WORLD/root/bin"
