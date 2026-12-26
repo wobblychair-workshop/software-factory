@@ -68,13 +68,15 @@
 # Exit 0 done or planned; 1 a read failed (then nothing is written), a write failed or a conflict
 # exists; 2 refused.
 #
-# Environment: FACTORY_REPO; FACTORY_ADLC (default `npx -y @adlc/cli@1.12.0`); MIRROR_AUTHORS
+# Environment: FACTORY_REPO; FACTORY_ADLC (default: from factory/adlc, lib/adlc-pin.sh); MIRROR_AUTHORS
 # (comma-separated gh author logins, default `app/github-actions,github-actions[bot]`: what gh
 # reports for an Issue the Actions token created).
 set -euo pipefail
 PROG=mirror
 # shellcheck source=factory/bin/lib/common.sh
 . "$(dirname "$0")/lib/common.sh"
+# shellcheck source=factory/bin/lib/adlc-pin.sh
+. "$(dirname "$0")/lib/adlc-pin.sh"
 # shellcheck source=factory/bin/lib/desk-marker.sh
 . "$(dirname "$0")/lib/desk-marker.sh"
 
@@ -102,7 +104,6 @@ if [ "$apply" = 1 ]; then
   [ "$branch" = main ] || refuse "--apply runs only in a checkout of main (HEAD is ${branch:-detached}); the store is read from main"
 fi
 REPO="$(resolve_repo "$repo")"
-read -r -a ADLC <<<"${FACTORY_ADLC:-npx -y @adlc/cli@1.12.0}"
 AUTHORS="$(jq -cn --arg a "${MIRROR_AUTHORS:-app/github-actions,github-actions[bot]}" '$a | split(",") | map(select(. != ""))')"
 MARKER='<!-- factory-mirror: generated from the ADLC ticket store by factory/bin/mirror.sh; edits here are overwritten -->'
 LIMIT=1000
@@ -111,6 +112,7 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/mirror.XXXXXX")"
 # shellcheck disable=SC2317  # invoked by the trap
 cleanup() { rm -rf "$WORK"; }
 trap cleanup EXIT
+adlc_pinned "$WORK"
 FAILED=0
 EMPTY_FORECAST='{"pairs":[],"waves":[],"mergeOrder":[],"firstWaveWidth":0,"certifiedWidth":0,"warnings":[],"gateFailures":[]}'
 

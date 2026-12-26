@@ -1,0 +1,8 @@
+{
+  "name": "factory-adlc",
+  "private": true,
+  "description": "The adlc that post-merge.sh, janitor.sh and mirror.sh start (factory/bin/lib/adlc-pin.sh).",
+  "dependencies": {
+    "@adlc/cli": "1.12.0"
+  }
+}

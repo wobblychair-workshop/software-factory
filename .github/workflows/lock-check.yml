@@ -1,0 +1,43 @@
+# Is main locked? Started by hand. Two tries to push an empty commit to main: one with this workflow's
+# own token, which GitHub must refuse, and one with the deploy key that post-merge.yml uses, which must
+# work (factory/bin/lock-check.sh says what each answer means). A good run leaves one empty commit on main.
+name: lock-check
+on:
+  workflow_dispatch:
+concurrency:
+  group: lock-check
+  cancel-in-progress: false
+permissions:
+  contents: write
+defaults:
+  run:
+    shell: bash
+jobs:
+  lock-check:
+    runs-on: ubuntu-latest
+    # The deploy key lives in environment `main`, readable only by a job running on main (ci:G13).
+    environment: main
+    timeout-minutes: 5
+    env:
+      HAS_DEPLOY_KEY: ${{ secrets.MAIN_DEPLOY_KEY != '' }}
+    steps:
+      # Without the key the second checkout would fall back to the token and test nothing.
+      - name: the deploy key is there
+        run: |
+          [ "$HAS_DEPLOY_KEY" = true ] || { echo "::error::environment main has no secret MAIN_DEPLOY_KEY"; exit 1; }
+      - name: a clone with the workflow's own token
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: main, path: own }
+      - name: a clone with the deploy key
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: main
+          path: key
+          ssh-key: ${{ secrets.MAIN_DEPLOY_KEY }}
+      - name: two pushes to main, one refused and one through
+        run: |
+          echo '```json' >> "$GITHUB_STEP_SUMMARY"
+          rc=0
+          ./own/factory/bin/lock-check.sh --own own --key key | tee -a "$GITHUB_STEP_SUMMARY" || rc=${PIPESTATUS[0]}
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"

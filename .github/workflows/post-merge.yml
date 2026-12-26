@@ -3,11 +3,12 @@
 # (merge:G11, ticket T23; a `Ticket:` trailer naming another id is reported foreign), appends the
 # verified findings to factory/ledger/findings.jsonl and pushes one commit to main, the commit
 # trailers `Ticket: post-merge`, `Node: github-actions`, `Assisted-by: none`.
-# The push runs on the factory GitHub App's token (step-1 ruling Q6: the App is the ruleset bypass
-# actor apply-branch-protection.sh adds) when vars.FACTORY_APP_ID is set and secrets.FACTORY_APP_KEY
-# exists; otherwise on GITHUB_TOKEN, and the step summary says so. A push on GITHUB_TOKEN starts
-# no other workflow; one on the App token starts this one again, which finds nothing new (its own
-# commit names no ticket) and lands nothing. Either way the mirror job below re-labels the Issues
+# main is locked by a ruleset. The push passes it with the deploy key in secrets.MAIN_DEPLOY_KEY of the
+# environment `main`, a key made for this one repo; lock-check.yml tries it. Without that key the push
+# runs on the factory GitHub App's token when vars.FACTORY_APP_ID is set and secrets.FACTORY_APP_KEY
+# exists, and otherwise on GITHUB_TOKEN, which a locked main refuses; the step summary says so. A push
+# on GITHUB_TOKEN starts no other workflow; one with the key or on the App token starts this one
+# again, which finds nothing new (its own commit names no ticket) and lands nothing. Either way the mirror job below re-labels the Issues
 # itself (closes the completed tickets' Issues, lets their dependants become ready).
 name: post-merge
 on:
@@ -37,6 +38,7 @@ jobs:
     env:
       FACTORY_APP_ID: ${{ vars.FACTORY_APP_ID }}
       HAS_APP_KEY: ${{ secrets.FACTORY_APP_KEY != '' }}
+      HAS_DEPLOY_KEY: ${{ secrets.MAIN_DEPLOY_KEY != '' }}
     steps:
       # A configured App whose token cannot be minted fails the job: no silent fallback then.
       - name: mint the factory App token (ruleset bypass actor)
@@ -47,15 +49,17 @@ jobs:
           app-id: ${{ vars.FACTORY_APP_ID }}
           private-key: ${{ secrets.FACTORY_APP_KEY }}
           permission-contents: write
-      - name: no factory App configured, push on GITHUB_TOKEN
-        if: steps.app.outcome == 'skipped'
+      - name: no deploy key and no factory App, push on GITHUB_TOKEN
+        if: steps.app.outcome == 'skipped' && env.HAS_DEPLOY_KEY != 'true'
         run: |
-          echo "post-merge: FACTORY_APP_ID or FACTORY_APP_KEY is not set, so the completion commit is pushed on GITHUB_TOKEN (not a ruleset bypass actor; a protected main refuses it)" >> "$GITHUB_STEP_SUMMARY"
+          echo "post-merge: neither MAIN_DEPLOY_KEY nor the factory App is set, so the completion commit is pushed on GITHUB_TOKEN (not a ruleset bypass actor; a protected main refuses it)" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: main
           fetch-depth: 0
           token: ${{ steps.app.outputs.token || github.token }}
+          # When it is set, git talks to GitHub with this key and not with the token above.
+          ssh-key: ${{ secrets.MAIN_DEPLOY_KEY }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: 22 }
       - name: adlc ticket complete --write for every ticket the merged PRs carried; append ledger

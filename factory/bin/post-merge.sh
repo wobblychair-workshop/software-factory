@@ -50,12 +50,14 @@
 # --apply refuses (exit 2) unless RUNNER_ENVIRONMENT=github-hosted.
 # Exit 0 done or planned; 1 a read, a completion or the push failed; 2 refused.
 #
-# Environment: FACTORY_ADLC (default `npx -y @adlc/cli@1.12.0`); FACTORY_NOW; GH_TOKEN and
+# Environment: FACTORY_ADLC (default: from factory/adlc, lib/adlc-pin.sh); FACTORY_NOW; GH_TOKEN and
 # GITHUB_REPOSITORY (or FACTORY_REPO) for the PR reads.
 set -euo pipefail
 PROG=post-merge
 # shellcheck source=factory/bin/lib/common.sh
 . "$(dirname "$0")/lib/common.sh"
+# shellcheck source=factory/bin/lib/adlc-pin.sh
+. "$(dirname "$0")/lib/adlc-pin.sh"
 
 usage() { sed -n '2,52p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 1; }
 
@@ -81,7 +83,6 @@ if [ "$apply" = 1 ] && [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then
   refuse "--apply runs only on a GitHub-hosted runner (RUNNER_ENVIRONMENT=${RUNNER_ENVIRONMENT:-unset}); completion never runs on a node"
 fi
 cd "$(git rev-parse --show-toplevel)"
-read -r -a ADLC <<<"${FACTORY_ADLC:-npx -y @adlc/cli@1.12.0}"
 # One identity on every path, the runner's (commit-check.sh CC_PM_IDENT exempts exactly it): the env
 # and git config cannot change it, so the exemption keys on one fixed author and committer.
 export GIT_AUTHOR_NAME='github-actions[bot]' GIT_AUTHOR_EMAIL='41898282+github-actions[bot]@users.noreply.github.com'
@@ -93,6 +94,7 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/post-merge.XXXXXX")"
 # shellcheck disable=SC2317  # invoked by the trap
 cleanup() { rm -rf "$WORK"; }
 trap cleanup EXIT
+adlc_pinned "$WORK"
 FAILED=0
 
 emit() {  # emit <json-object> <result> [detail]
@@ -183,7 +185,7 @@ while IFS=$'\t' read -r id commit kind pr; do
   rc=0
   "${ADLC[@]}" ticket show "$id" --json >"$WORK/show.json" 2>"$WORK/show.err" || rc=$?
   # adlc 1.12.0 prints the TICKET_NOT_FOUND error object on stderr (stdout is empty); read both,
-  # one JSON document per line, ignoring any other text (npx notices).
+  # one JSON document per line, ignoring any other text.
   if [ "$rc" = 2 ] && command cat "$WORK/show.json" "$WORK/show.err" |
        jq -Rne '[inputs | fromjson? | objects | .code] | index("TICKET_NOT_FOUND") != null' >/dev/null 2>&1; then
     skip unknown "the ticket store has no ticket $id"; continue
