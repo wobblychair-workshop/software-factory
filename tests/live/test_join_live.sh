@@ -121,6 +121,7 @@ part_b() {
     curl -fsS -o /dev/null --max-time 15 "$u" 2>/dev/null || { echo "  SKIP part B $u unreachable"; return 0; }
   done
   export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+  export FACTORY_SANDBOX_STANDIN=1   # both remotes are folders, so join applies outside the sandbox too (ADR-0012)
   export GIT_AUTHOR_NAME=live GIT_AUTHOR_EMAIL=live@fake GIT_COMMITTER_NAME=live GIT_COMMITTER_EMAIL=live@fake
   local O="$S/origin.git" C="$S/clone" FH="$S/fh" tok tip0 tip1 tip2 rc d n e i=0 path=""
   echo "node alice 1761300000 active 2" | bash "$REPO_ROOT/tests/fixtures/make-repo.sh" "$O"

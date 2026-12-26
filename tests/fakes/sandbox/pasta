@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# fake pasta: the network that pasta makes, with a stand-in for all that lies outside. It takes the exact options that
+# sandbox.sh gives, and starts what stands behind `--` as root of a user namespace, in a network namespace with this
+# computer's first address and gateway on `tap0`. At the other end of the cable a second namespace answers for EVERY
+# address, on port 8080, with the word "outside", as pasta would lead to this computer or to the world. No packet
+# leaves the two namespaces.
+set -euo pipefail
+want='--config-net --foreground --quiet --no-map-gw -t none -u none -T none -U none --dns-forward 169.254.1.1 --'
+got="${*:1:15}"
+[ "$got" = "$want" ] || { echo "fake pasta: other options than sandbox.sh gives: $got" >&2; exit 97; }
+shift 15
+read -r gw dev < <(ip route show default | awk '!n++ { print $3, $5 }')
+addr="$(ip -o -4 addr show dev "$dev" | awk '!n++ { print $4 }')"
+# shellcheck disable=SC2016  # the inner shells read these
+exec unshare -Urn --kill-child bash -euc '
+  addr="$1" gw="$2"; shift 2
+  coproc FAR { exec unshare -n python3 -Ic "
+import socket, subprocess, sys
+def ip(*a): subprocess.run((\"ip\",) + a, check=True)
+print(\"up\", flush=True); sys.stdin.readline()
+ip(\"link\", \"set\", \"lo\", \"up\"); ip(\"link\", \"set\", \"far0\", \"up\")
+ip(\"route\", \"add\", \"local\", \"0.0.0.0/0\", \"dev\", \"lo\")
+ip(\"route\", \"add\", \"$addr\".split(\"/\")[0] + \"/32\", \"dev\", \"far0\", \"table\", \"99\")
+ip(\"rule\", \"add\", \"pref\", \"0\", \"to\", \"$addr\".split(\"/\")[0], \"lookup\", \"99\")
+ip(\"rule\", \"add\", \"pref\", \"1\", \"lookup\", \"local\"); ip(\"rule\", \"del\", \"pref\", \"0\", \"lookup\", \"local\")
+open(\"/proc/sys/net/ipv4/conf/far0/proxy_arp\", \"w\").write(\"1\")
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind((\"0.0.0.0\", 8080)); s.listen(64)
+print(\"ready\", flush=True)
+while True:
+    c, _ = s.accept(); c.sendall(b\"outside\"); c.close()
+"; }
+  read -r _ <&"${FAR[0]}"
+  far="$FAR_PID"
+  ip link set lo up
+  ip link add tap0 type veth peer name far0
+  ip link set far0 netns "$far"
+  ip addr add "$addr" dev tap0; ip link set tap0 up; ip route add default via "$gw"
+  echo go >&"${FAR[1]}"
+  read -r _ <&"${FAR[0]}"
+  rc=0; "$@" || rc=$?
+  kill "$far"
+  exit "$rc"' _ "$addr" "$gw" "$@"

@@ -27,6 +27,7 @@ join_setup() {
   export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
   export GIT_AUTHOR_NAME=node GIT_AUTHOR_EMAIL=node@fake GIT_COMMITTER_NAME=node GIT_COMMITTER_EMAIL=node@fake
   export HOME="$WORLD/home" FACTORY_PROBE_ROOT="$WORLD/root" FAKE_JOIN_LOG="$WORLD/fake.log" FACTORY_REPO=test/repo
+  export FACTORY_SANDBOX_STANDIN=1   # no sandbox here (ADR-0012); taken only while `origin` is a folder
   export TZ=UTC
   unset FACTORY_HOME FACTORY_HANDLE FACTORY_NOW CLAUDE_CONFIG_DIR FAKE_UNAME_S FAKE_UNAME_M FAKE_BWRAP_EXIT \
         FAKE_CLAUDE_LOGGED_IN FAKE_CLAUDE_VERSION FAKE_SUITE_SECONDS FAKE_SUITE_EXIT FAKE_SHA_MISMATCH FAKE_UID \
@@ -471,7 +472,7 @@ case_validator() {
   # Fail closed on a schema keyword the validator does not implement: a copy of the wizard with a
   # schema that uses `uniqueItems`.
   mkdir -p "$WORLD/repo/factory/bin/lib" "$WORLD/repo/factory/nodes"
-  cp "$JOIN" "$WORLD/repo/factory/bin/"; cp "$BIN/lib/common.sh" "$WORLD/repo/factory/bin/lib/"
+  cp "$JOIN" "$WORLD/repo/factory/bin/"; cp "$BIN/lib/common.sh" "$BIN/lib/sandbox.sh" "$WORLD/repo/factory/bin/lib/"
   jq '.properties.cpu.uniqueItems = true' "$REPO_ROOT/factory/nodes/manifest.schema.json" >"$WORLD/repo/factory/nodes/manifest.schema.json"
   RC=0; (cd "$WORLD" && PATH="$JPATH" "$WORLD/repo/factory/bin/join.sh" --validate "$ex" 2>"$WORLD/err") || RC=$?
   ERR="$(command cat "$WORLD/err")"
