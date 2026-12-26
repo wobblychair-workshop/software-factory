@@ -3,6 +3,8 @@
 #
 #   run.sh --slot N [--apply] [--once | --max-iterations K] [--json]
 #
+# It runs inside this computer's sandbox and nowhere else (ADR-0012, factory/bin/sandbox.sh node):
+# started outside it, it says so in one line, claims nothing and ends with exit 2.
 # Run from the node's clone; /factory:run starts one per slot. A shell script, not an agent. Without
 # --apply it is a dry run: it asks the governor and claim.sh what they would do, prints the plan and
 # writes nothing. With --apply, every iteration:
@@ -119,7 +121,7 @@
 # sleep). adversarial-review (fleet's review step, SPEC-v0.2 L644) must be on PATH, or the loop does
 # not start (exit 1, node:G16).
 # Exit 0 done (--once, --max-iterations); 1 operational error or a run-level fleet failure; 2 the
-# governor refused or the slot stopped at a gate.
+# governor refused, the slot stopped at a gate, or this is not the sandbox.
 set -euo pipefail
 PROG=run
 # shellcheck source=factory/bin/lib/common.sh
@@ -134,8 +136,10 @@ PROG=run
 . "$(dirname "$0")/lib/diff-gates.sh"
 # shellcheck source=factory/bin/lib/attest.sh
 . "$(dirname "$0")/lib/attest.sh"
+# shellcheck source=factory/bin/lib/sandbox.sh
+. "$(dirname "$0")/lib/sandbox.sh"
 
-usage() { sed -n '2,121p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 1; }
+usage() { sed -n '2,124p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 1; }
 
 slot="" apply=0 once=0 max=0 json=0
 while [ $# -gt 0 ]; do
@@ -160,7 +164,9 @@ if [ -z "${FACTORY_MANIFEST:-}" ] && [ -f "$FH/env" ]; then
   . "$FH/env"
   FH="${FACTORY_HOME:-$FH}"
 fi
-need git jq gh
+need git
+sandbox_gate "$PWD" "$HOME" "$FH"   # also for the dry run: a node outside the sandbox is told so first
+need jq gh
 need adversarial-review
 M="${FACTORY_MANIFEST:-}"
 [ -n "$M" ] && [ -f "$M" ] || die "no manifest: set FACTORY_MANIFEST or run join.sh --apply (it writes $FH/env)"

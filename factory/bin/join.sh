@@ -40,14 +40,18 @@
 # ls-remote). The suite run gets a temporary TMPDIR that is removed after. --apply writes only
 # inside the clone (the nodes commit) and $FACTORY_HOME (tools, token, env, manifest.json).
 # --validate checks one manifest against the schema: exit 0 valid, 2 invalid.
+# --apply runs inside this computer's sandbox only (ADR-0012, factory/bin/sandbox.sh node). Outside it
+# says so in one line and ends with exit 2, before the first step.
 #
 # Exit 0 joined (or would join); 2 refused (every cause is printed); 1 operational error.
 set -euo pipefail
 PROG="join"
 # shellcheck source=factory/bin/lib/common.sh
 . "$(dirname "$0")/lib/common.sh"
+# shellcheck source=factory/bin/lib/sandbox.sh
+. "$(dirname "$0")/lib/sandbox.sh"
 
-usage() { sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 1; }
+usage() { sed -n '2,41p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 1; }
 
 SCHEMA="$FACTORY_ROOT/factory/nodes/manifest.schema.json"
 PINS_FILE="$FACTORY_ROOT/factory/policy/adapters.json"
@@ -140,6 +144,7 @@ cap="${cap:-$(budget .governor.quotaCapDefault)}"
 [ -n "$remote" ] || die "--remote needs a value"
 CLONE="$(git rev-parse --show-toplevel 2>/dev/null)" || die "run join.sh from inside your clone of the factory repo"
 FH="${FACTORY_HOME:-$HOME/.factory}"
+if [ "$apply" = 1 ]; then sandbox_gate "$CLONE" "$HOME" "$FH" "$remote"; fi
 REPO="$(resolve_repo "$repo")"
 NOW="$(now_epoch)"
 
@@ -594,6 +599,7 @@ fi
 # ================================================================================================
 step "5/5 run"
 if [ "$apply" = 1 ]; then say "  . $FH/env"; else say "  . $FH/env   (written by --apply)"; fi
+say "  each line below runs inside the sandbox: in this folder, <a clone outside it>/factory/bin/sandbox.sh node -- <the line>"
 for ((s = 1; s <= SLOTS; s++)); do say "  factory/bin/run.sh --slot $s      # one loop per slot (/factory:run)"; done
 say ""
 if [ "$json" = 1 ]; then command cat "$FACTORY_ROOT/factory/RULES.md" >&2; else command cat "$FACTORY_ROOT/factory/RULES.md"; fi

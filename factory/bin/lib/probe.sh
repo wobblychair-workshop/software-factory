@@ -8,7 +8,9 @@
 #   cpu           nproc (Linux) / sysctl hw.ncpu (macOS)
 #   ram_total_kb, ram_free_kb, ram_gb, free_ram_gb
 #                 /proc/meminfo MemTotal / MemAvailable; macOS sysctl hw.memsize and vm_stat
-#                 (free + inactive + speculative pages). GB here is GiB (1024^3 bytes).
+#                 (free + inactive + speculative pages). GB here is GiB (1024^3 bytes). Inside the
+#                 sandbox (ADR-0012) neither is more than the slice's memory ceiling, so a node's slots and
+#                 the ram_gb that it publishes follow the sandbox and not the computer.
 #   disk_free_gb  df -Pk on the clone
 #   sandbox       the backend fleet needs (ADR-0003): bwrap on Linux and WSL2, run with a read-only
 #                 bind of / (a bare `bwrap --unshare-all true` fails on every box, records/TB0.md
@@ -41,8 +43,10 @@ set -euo pipefail
 PROG=probe
 # shellcheck source=factory/bin/lib/common.sh
 . "$(dirname "$0")/common.sh"
+# shellcheck source=factory/bin/lib/sandbox.sh
+. "$(dirname "$0")/sandbox.sh"
 
-usage() { sed -n '2,38p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 1; }
+usage() { sed -n '2,41p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 1; }
 
 json=0 clone=""
 while [ $# -gt 0 ]; do
@@ -92,6 +96,11 @@ fi
 [[ "$cpu" =~ ^[0-9]+$ ]] || cpu=0
 [[ "$total_kb" =~ ^[0-9]+$ ]] || total_kb=0
 [[ "$free_kb" =~ ^[0-9]+$ ]] || free_kb=0
+if ceiling="$(sandbox_memory_max)"; then
+  ceiling_kb=$(( ceiling / 1024 ))
+  [ "$total_kb" -le "$ceiling_kb" ] || total_kb="$ceiling_kb"
+  [ "$free_kb" -le "$ceiling_kb" ] || free_kb="$ceiling_kb"
+fi
 disk_kb="$(df -Pk "$clone" 2>/dev/null | awk 'NR == 2 { print $4 }' || true)"
 [[ "$disk_kb" =~ ^[0-9]+$ ]] || disk_kb=0
 

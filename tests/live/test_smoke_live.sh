@@ -139,6 +139,7 @@ printf '{"labels":["ready","needs-desk","in-progress","in-review","blocked","w:l
 : >"$S/gh.log"
 while IFS= read -r v; do unset "$v"; done < <(compgen -e | grep -E '^(CLAUDECODE|CLAUDE_CODE_|ANTHROPIC_|ADLC_|GH_|GITHUB_|XDG_|GIT_|FACTORY_|FAKE_)' || true)
 export HOME="$NH" FACTORY_HOME="$FH" FACTORY_REPO=fixture/smoke PATH="$S/bin:$PATH"
+export FACTORY_SANDBOX_STANDIN=1   # the fixture is a folder, so the loop runs outside the sandbox too (ADR-0012)
 export FAKE_GH_GIT="$O" FAKE_GH_ISSUES="$S/issues.json" FAKE_GH_LOG="$S/gh.log" FAKE_GH_REPO=fixture/smoke FAKE_GH_USER=dev-box
 fakegh_issue 1 "$(($(date +%s) - 3600))" ready,w:light "T-smoke: Add hello.sh that prints hello, with a test" \
   "$(printf '<!-- mirrored by factory/bin/mirror.sh -->\nTicket: T-smoke\n\n%s\n' "$body")" wobblychair-workshop-bot

@@ -27,6 +27,7 @@ clone_of() {
 
 world_build() {
   export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 TZ=UTC
+  export FACTORY_SANDBOX_STANDIN=1   # no sandbox here (ADR-0012); the clones' insteadOf leads to a folder
   export FACTORY_REPO="$REPO" FAKE_GH_REPO="$REPO" FAKE_GH_GIT="$ORIGIN" FAKE_GH_ISSUES="$SIM/gh.json"
   export FAKE_GH_SETTINGS="$SIM/settings.json" FAKE_GH_LOG="$SIM/gh.log" FAKE_GH_UNKNOWN="$SIM/gh-unknown.log"
   export FAKE_CURL_LOG="$SIM/curl.log" FAKE_TAMPERGUARD_LOG="$SIM/tg-ci.log" FAKE_TAMPERGUARD_VERDICT=diff

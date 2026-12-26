@@ -9,6 +9,21 @@ description: Start the factory run loops on this node (one loop per slot). The l
 steps by hand.** It codes to the real CLIs as `docs/adr/0005-run-loop-cli-reality.md` records them,
 not to SPEC-v0.2's run-loop sketch.
 
+**It runs in this computer's sandbox and nowhere else** (ADR-0012). Outside it `run.sh` ends with exit 2 and one line that
+names `sandbox.sh setup`; it claims and pushes nothing. `factory/bin/sandbox.sh status` says `ready` or what is missing.
+The sandbox has 8 GB of memory, at most 100 GB of disk and every core, for all slots together. The node's clone and
+`~/.factory` lie in `~/agent-sandbox/node`, which is the home inside. `sandbox.sh` itself is started from a second clone
+that lies outside, because what runs inside could change a script that lies inside. So each command below is started like
+this, from the root of the node's clone (`CLONE_OUTSIDE` is the second clone):
+
+```
+cd ~/agent-sandbox/node/software-factory
+"$CLONE_OUTSIDE"/factory/bin/sandbox.sh node -- factory/bin/run.sh --slot 1 --apply --once
+```
+
+To type several, open a shell inside first: `"$CLONE_OUTSIDE"/factory/bin/sandbox.sh node -- bash`. What still runs in
+the background there ends with that shell. The commands, as they read inside:
+
 ```
 . ~/.factory/env                                   # join.sh --apply wrote it: PATH, FACTORY_MANIFEST
 factory/bin/run.sh --slot 1                        # dry run: governor verdict + what it would claim; writes nothing
@@ -22,8 +37,9 @@ Run it from the root of your clone. One loop per slot (`slots` in your manifest)
 . ~/.factory/env
 slots="$(jq -r .slots "$FACTORY_MANIFEST")"
 for s in $(seq 1 "$slots"); do
-  nohup factory/bin/run.sh --slot "$s" --apply >>"$HOME/.factory/run/slot-$s.out" 2>&1 &
+  factory/bin/run.sh --slot "$s" --apply >>"$HOME/.factory/run/slot-$s.out" 2>&1 &
 done
+wait                                               # the loops live as long as this shell does
 ```
 
 A second loop on a slot that already has one is refused (exit 2). A slot beyond the manifest's
@@ -32,7 +48,7 @@ a paused claim survives the restart (see "Paused" below). Before taking the box 
 than a day, run `/factory:release`.
 
 Flags: `--apply` (without it nothing is written), `--once`, `--max-iterations K`, `--json` (one JSON
-line per iteration on stdout). Exit 0 done (`--once`, `--max-iterations`); 2 the governor refused,
+line per iteration on stdout). Exit 0 done (`--once`, `--max-iterations`); 2 this is not the sandbox, the governor refused,
 or the slot stopped at a gate; 1 an operational error or a fleet failure that needs a human.
 
 ## One iteration

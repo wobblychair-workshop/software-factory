@@ -12,6 +12,25 @@ factory/bin/join.sh --handle <your-github-login>              # dry run: prints 
 factory/bin/join.sh --handle <login> --apply --token-file <f> # does it
 ```
 
+**`--apply` runs in this computer's sandbox and nowhere else** (ADR-0012). Outside it `join.sh` ends with exit 2 and one
+line that names `sandbox.sh setup`, before its first step; the dry run works outside too. Make the sandbox first:
+
+```
+factory/bin/sandbox.sh setup            # only looks: says what it would do, and prints the commands that need root
+factory/bin/sandbox.sh setup --apply    # does it, but for root's lines: read those and type them yourself
+factory/bin/sandbox.sh status           # says ready, or what is missing
+```
+
+Keep that clone outside the sandbox. The node's own clone lies in `~/agent-sandbox/node`, which is the home inside:
+
+```
+cd ~/agent-sandbox/node && git clone <the repo's address> software-factory && cd software-factory
+"$CLONE_OUTSIDE"/factory/bin/sandbox.sh node -- factory/bin/join.sh --handle <login> --apply
+```
+
+A node needs the whole 8 GB of the sandbox. A token's file must lie inside the node's folder, or come on standard input
+(`--token-file -`).
+
 Run it from the root of your clone. Flags: `--owner O` (default the handle), `--remote NAME`
 (default `origin`), `--repo owner/name` (default from the origin URL), `--quota-tier
 free|pro|max|team|unknown`, `--quota-cap X` (default `budget.json` `governor.quotaCapDefault`,
@@ -40,7 +59,8 @@ with `ls-remote`). `--apply` writes only inside the clone (the `nodes` commit) a
    report "not measured" and do not count. A timed `make test` in the clone (timeout
    `budget.json` `weights.light.suiteMinutesMax` × 60 = 600 s, in its own process group so a
    timeout stops every test) sets `heavy_gates`: true only when it passed in time.
-   `slots = min(8, floor(free_GiB / 2) − 1)`.
+   `slots = min(8, floor(free_GiB / 2) − 1)`. Inside the sandbox total and free RAM are never more than its ceiling, so
+   a sandbox of 8 GB gives at most 3 slots.
 2. **Install plan, pinned.** Every command is printed in the dry run; `--apply` runs them. A tool
    already on PATH at its pin is skipped. The rest install under `$FACTORY_HOME`:
 
@@ -78,6 +98,7 @@ with `ls-remote`). `--apply` writes only inside the clone (the `nodes` commit) a
 
 ## Refusals (exit 2, all printed together)
 
+- (`--apply`) started outside the sandbox (this one is checked first and printed alone);
 - running as root;
 - an unsupported OS (WSL1, anything but Linux, WSL2, macOS);
 - no sandbox backend: `bwrap` on Linux and WSL2, `sandbox-exec` on macOS (ADR-0003). The install
@@ -99,7 +120,7 @@ A vetto-masked path in `$HOME` that is a symlink (`~/.ssh`, `~/.aws`, `~/.gnupg`
 
 ## Manifest defaults
 
-`slots` above. `ram_gb` = MemTotal in GiB, rounded. `quota_cap = 0.4`. `quiet_hours` = 09:00–17:00
+`slots` above. `ram_gb` = the smaller of MemTotal and the sandbox's ceiling in GiB, rounded. `quota_cap = 0.4`. `quiet_hours` = 09:00–17:00
 in the owner's time zone. `accounts` = 1 (a count only). `status = joining`. `review` =
 `{"tool": "adversarial-review", "pin": "2.11.1", "same_family": true}` on a box with one usable
 adapter (claude-only: the reviewer runs on the builder's model family, accepted until build-order

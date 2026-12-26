@@ -17,3 +17,4 @@ directory once the desk adopts it; until then, copy `0003-chassis.md` as the tem
 | [0009](0009-secret-scan.md) | What a push would make public is searched for secrets first, on the node; CI looks for the known forms | accepted |
 | [0010](0010-the-reviewers-room.md) | fleet's reviewer runs in a read-only room of its own, with a login that cannot be renewed and one way out | accepted |
 | [0011](0011-main-is-locked.md) | `main` and the tags are locked; the bot passes with a pull request only; the policy file says what GitHub holds | accepted |
+| [0012](0012-the-sandbox-of-a-computer.md) | An agent of the tank and a node run in one sandbox: 8 GB, at most 100 GB, a network that leads out only | accepted |
