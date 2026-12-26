@@ -1,0 +1,15 @@
+{
+  "body": "weight: light\ntier: 2\ncharter: C10\n\nMake a very small program that says hello. Create two files with exactly the content below, and add one line at the end of a third file. Change nothing else.\n\nFile `workshop/hello-tank/hello.sh`:\n\n```bash\n#!/usr/bin/env bash\necho \"hello from the workshop\"\n```\n\nFile `workshop/hello-tank/test.sh`:\n\n```bash\n#!/usr/bin/env bash\nset -euo pipefail\nhere=\"${BASH_SOURCE[0]%/*}\"\n[ \"$(bash \"$here/hello.sh\")\" = \"hello from the workshop\" ]\necho \"PASS hello-tank\"\n```\n\nLine to add at the end of `workshop/INDEX.md`:\n\n```\n- hello-tank: says hello from the workshop\n```\n\nAcceptance criteria:\n1. The program prints its line and exits 0. Verify: `bash workshop/hello-tank/hello.sh`.\n2. The test passes. Verify: `bash workshop/hello-tank/test.sh`.\n3. The index names the build. Verify: `grep -n hello-tank workshop/INDEX.md`.\n\nNew paths (created by this ticket): `workshop/hello-tank/hello.sh`, `workshop/hello-tank/test.sh`.\n",
+  "category": "feature",
+  "duration": 1,
+  "edges": [],
+  "id": "T1",
+  "rails": [
+    "factory/policy/**"
+  ],
+  "scope": [
+    "workshop/hello-tank/**",
+    "workshop/INDEX.md"
+  ],
+  "title": "workshop: hello-tank, a program that says hello"
+}
