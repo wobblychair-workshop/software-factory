@@ -4,6 +4,8 @@
 #   apply-branch-protection.sh [--json] [--repo owner/name] [--policy FILE]     plan (dry run)
 #   apply-branch-protection.sh --apply [--json] [--repo owner/name] [--policy FILE]
 #   apply-branch-protection.sh --check [--policy FILE] [--gates FILE]           I18, offline
+#   apply-branch-protection.sh --check --github [--repo owner/name]             ... and against GitHub
+#   apply-branch-protection.sh --check --answer FILE                            ... or a stored answer
 #   apply-branch-protection.sh --bootstrap [--apply] [--repo owner/name]        a fresh repo's refs
 #
 # Reads the current state (GET branch protection, GET each repository ruleset), compares it with
@@ -16,9 +18,10 @@
 # run. Needs repo admin for --apply; the plan needs read access.
 #
 # Step-2 ruling Q2: every rule on `main` lives in a ruleset, and classic protection keeps nothing
-# a policy ruleset covers (refused otherwise). A policy ruleset names no bypass actor (refused
-# otherwise): FACTORY_APP_ID (the factory GitHub App's numeric App ID; step-1 ruling Q6) makes the
-# App the only one, {actor_id, actor_type: "Integration", bypass_mode: "always"} on every policy
+# a policy ruleset covers (refused otherwise). A policy ruleset may name two kinds of bypass actor and
+# no other (refused otherwise): an App for pull requests only, and the deploy keys of the repo, for
+# which GitHub knows no such mode. FACTORY_APP_ID (the factory GitHub App's numeric App ID; step-1 ruling Q6) makes the
+# App one more, {actor_id, actor_type: "Integration", bypass_mode: "always"} on every policy
 # ruleset, so post-merge can push its completion commit on the App token. The dry run prints it,
 # --apply sends it, and it is compared like any other field. Unset or empty: no bypass actor and
 # the output is unchanged. A ruleset bypass does not lift classic protection, so FACTORY_APP_ID
@@ -37,6 +40,12 @@
 # workflow_call (the serial queue) and the job has no job-level `if:`; a required job's `needs` must be
 # required too, since a job skipped for a failed need reports as skipped, which a required check
 # accepts. Prints {required, both_paths, missing, extra, no_integration, needs_unrequired, result}.
+# The policy's `merge_checks` count as required too: the checks that a merge waits for where no ruleset
+# asks for them (ADR-0011). With --github or --answer the policy must also say what GitHub really holds,
+# and the output gets {github: {protection, differ, absent, unmanaged, checks_unknown}, answer}: each
+# ruleset is there with the same fields, there is no other, and GitHub has reported a check run of each
+# required name on one of the last merged pull requests. --github reads and never writes; it needs a
+# token that may see who passes a ruleset. --answer takes a file with the `answer` that --github printed.
 #
 # --bootstrap (the owner's kit, run once before the first --apply; merge:G15): creates what a fresh repo
 # lacks and the factory reads: the `nodes` branch (janitor.sh, join.sh) and the `flaky-history`
@@ -53,16 +62,18 @@ PROG="apply-branch-protection"
 # shellcheck source=factory/bin/lib/common.sh
 . "$(dirname "$0")/lib/common.sh"
 
-usage() { sed -n '2,52p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 1; }
+usage() { sed -n '2,59p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 1; }
 
 apply=0 json=0 repo="" policy="$FACTORY_ROOT/factory/policy/branch-protection.json" mode=plan
-gates="$FACTORY_ROOT/.github/workflows/gates.yml"
+gates="$FACTORY_ROOT/.github/workflows/gates.yml" answer="" live=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --apply) apply=1 ;;
     --check) mode=check ;;
     --bootstrap) mode=bootstrap ;;
     --gates) gates="${2:-}"; shift ;;
+    --github) live=1 ;;
+    --answer) answer="${2:-}"; [ -n "$answer" ] || die "--answer needs a file"; shift ;;
     --dry-run) apply=0 ;;
     --json) json=1 ;;
     --repo) repo="${2:-}"; shift ;;
@@ -76,6 +87,65 @@ done
 # GitHub Actions' app id: the integration a required check run must come from (records/TB0.md (b)).
 ACTIONS_APP_ID=15368
 
+# Compare only what the policy names: project the current state onto the desired shape.
+JQ_LIB='
+  def strip: walk(if type == "object" then with_entries(select(.key | startswith("_") | not)) else . end);
+  def canon: walk(if type == "array"
+                  then sort_by(if type == "object" then [(.type // ""), (.actor_id // 0), (.name // ""), (.context // "")] else . end)
+                  else . end);
+  def shape($w):
+    if ($w | type) == "object" then
+      (if type == "object" then . else {} end) as $c
+      | reduce ($w | keys[]) as $k ({}; .[$k] = ($c[$k] | shape($w[$k])))
+    elif ($w | type) == "array" then
+      (if type == "array" then . else [] end) as $c
+      | if ($c | length) != ($w | length) then $c else [range(0; $w | length) as $i | $c[$i] | shape($w[$i])] end
+    else . end;
+  def same($want): (canon | shape($want | canon)) == ($want | canon);
+  def actors: if . == null then null
+              else {users: [(.users // [])[].login], teams: [(.teams // [])[].slug], apps: [(.apps // [])[].slug]} end;
+  # GET branch protection answers {enabled: bool} objects and urls; PUT takes plain values.
+  def protection_as_put:
+    { required_status_checks: (.required_status_checks | if . == null then null else {strict, contexts} end),
+      enforce_admins: (.enforce_admins.enabled // false),
+      required_pull_request_reviews: (.required_pull_request_reviews | if . == null then null else
+        (del(.url)
+         | if has("dismissal_restrictions") then .dismissal_restrictions |= actors else . end
+         | if has("bypass_pull_request_allowances") then .bypass_pull_request_allowances |= actors else . end) end),
+      restrictions: (.restrictions | actors),
+      required_linear_history: (.required_linear_history.enabled // false),
+      allow_force_pushes: (.allow_force_pushes.enabled // false),
+      allow_deletions: (.allow_deletions.enabled // false),
+      block_creations: (.block_creations.enabled // false),
+      required_conversation_resolution: (.required_conversation_resolution.enabled // false),
+      lock_branch: (.lock_branch.enabled // false),
+      allow_fork_syncing: (.allow_fork_syncing.enabled // false) };
+'
+
+# read_github: what GitHub holds for $REPO, as one JSON object: {repo, protection, rulesets, checks}. Reads only.
+read_github() {
+  local errf prot ids id one rulesets='[]' shas sha names checks='[]'
+  errf="$(mktemp)"
+  if prot="$(gh api "repos/$REPO/branches/main/protection" 2>"$errf")"; then prot="$(jq -c "$JQ_LIB protection_as_put" <<<"$prot")"
+  elif grep -q 'Branch not protected (HTTP 404)' "$errf"; then prot=null
+  else die "cannot read the protection of main: $(tail -n1 "$errf")"; fi
+  rm -f "$errf"
+  ids="$(gh api --paginate "repos/$REPO/rulesets?includes_parents=false" --jq '.[].id')" || die "cannot list rulesets of $REPO"
+  for id in $ids; do
+    one="$(gh api "repos/$REPO/rulesets/$id")" || die "cannot read ruleset $id"
+    jq -e 'has("bypass_actors")' <<<"$one" >/dev/null || die "GitHub does not show this token who may pass ruleset $id: it needs write access to rulesets"
+    rulesets="$(jq -c --argjson o "$one" '. + [$o | {name, target, enforcement, bypass_actors, conditions, rules}]' <<<"$rulesets")"
+  done
+  shas="$(gh api "repos/$REPO/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=30" \
+    --jq '[.[] | select(.merged_at != null)] | sort_by(.merged_at) | reverse | .[:5][].head.sha')" || die "cannot list the merged pull requests of $REPO"
+  for sha in $shas; do
+    names="$(gh api "repos/$REPO/commits/$sha/check-runs?per_page=100" --jq "[.check_runs[] | select(.app.id == $ACTIONS_APP_ID) | .name]")" ||
+      die "cannot read the check runs of ${sha:0:12}"
+    checks="$(jq -c --argjson n "$names" '. + $n | unique' <<<"$checks")"
+  done
+  jq -cn --arg r "$REPO" --argjson p "$prot" --argjson s "$rulesets" --argjson c "$checks" '{repo: $r, protection: $p, rulesets: $s, checks: $c}'
+}
+
 if [ "$mode" = check ]; then
   need jq yq
   [ -f "$policy" ] || die "policy not found: $policy"
@@ -84,7 +154,8 @@ if [ "$mode" = check ]; then
   out="$(jq -c --argjson wf "$wf" --argjson app "$ACTIONS_APP_ID" '
     ($wf.on | if type == "string" then {(.): null} elif type == "array" then (map({(.): null}) | add) else . end) as $on
     | (($on | has("pull_request")) and ($on | has("merge_group")) and ($on | has("workflow_call"))) as $paths
-    | [(.rulesets // [])[] | (.rules // [])[] | select(.type == "required_status_checks") | .parameters.required_status_checks[]] as $checks
+    | ([(.rulesets // [])[] | (.rules // [])[] | select(.type == "required_status_checks") | .parameters.required_status_checks[]]
+       + [(.merge_checks // [])[] | {context: ., integration_id: $app}]) as $checks
     | ([$checks[].context] | unique) as $req
     | [$wf.jobs | to_entries[] | select($paths and (.value | has("if") | not)) | .key] as $both
     | {required: $req, both_paths: $both, triggers: ($on | keys),
@@ -95,16 +166,38 @@ if [ "$mode" = check ]; then
                           | "\($j) needs \(.)"]}
     | .result = (if .missing == [] and .extra == [] and .no_integration == [] and .needs_unrequired == []
                  and ($req | length) > 0 then "pass" else "fail" end)' "$policy")" || die "cannot read $policy"
+  if [ "$live" = 1 ] || [ -n "$answer" ]; then
+    if [ "$live" = 1 ]; then need gh; REPO="$(resolve_repo "$repo")"; held="$(read_github)"
+    else held="$(jq -c . "$answer")" || die "cannot read $answer"; fi
+    out="$(jq -c --argjson held "$held" --slurpfile policy "$policy" "$JQ_LIB"'
+      ($policy[0] | strip) as $p | . as $o
+      | ($held.rulesets | map({key: .name, value: .}) | from_entries) as $on
+      | {protection: (if $p.protection == null then $held.protection == null else ($held.protection | same($p.protection)) end),
+         absent: [$p.rulesets[].name | select($on[.] == null)],
+         differ: [$p.rulesets[] | select($on[.name] != null) | . as $w | select($on[.name] | same($w) | not) | .name],
+         unmanaged: ([$held.rulesets[].name] - [$p.rulesets[].name]),
+         checks_unknown: ($o.required - $held.checks)} as $g
+      | $o + {github: $g, answer: $held}
+      | if $g == {protection: true, absent: [], differ: [], unmanaged: [], checks_unknown: []} then . else .result = "fail" end' <<<"$out")" ||
+      die "cannot compare $policy with GitHub's answer"
+  fi
   printf '%s\n' "$out"
   if [ "$(jq -r .result <<<"$out")" = pass ]; then
-    jq -r '"apply-branch-protection: I18 holds: the \(.required | length) required checks are exactly the gates.yml jobs that report on pull_request and the queue path"' <<<"$out" >&2
+    jq -r '"apply-branch-protection: I18 holds: the \(.required | length) required checks are exactly the gates.yml jobs that report on pull_request and the queue path",
+           (if .github then "apply-branch-protection: the policy says what GitHub holds for \(.answer.repo): \(.answer.rulesets | length) ruleset(s)" else empty end)' <<<"$out" >&2
     exit 0
   fi
   jq -r '(.missing[] | "apply-branch-protection: I18: gates.yml job \(.) reports on both paths but is not required"),
          (.extra[] | "apply-branch-protection: I18: required check \(.) is no gates.yml job that reports on both paths (a check run is named by its bare job id)"),
          (.no_integration[] | "apply-branch-protection: I18: required check \(.) lacks integration_id \($app) (GitHub Actions)"),
          (.needs_unrequired[] | "apply-branch-protection: I18: \(.), which is not required: a skipped need reports green"),
-         (if (.required | length) == 0 then "apply-branch-protection: I18: the policy requires no check" else empty end)' \
+         (if (.required | length) == 0 then "apply-branch-protection: I18: the policy requires no check" else empty end),
+         (.github // empty
+          | (if .protection then empty else "apply-branch-protection: GitHub: the classic protection of main is not the policy'"'"'s" end),
+            (.absent[] | "apply-branch-protection: GitHub has no ruleset \(.)"),
+            (.differ[] | "apply-branch-protection: GitHub holds ruleset \(.) with other fields than the policy"),
+            (.unmanaged[] | "apply-branch-protection: GitHub has a ruleset that the policy does not name: \(.)"),
+            (.checks_unknown[] | "apply-branch-protection: GitHub reported no check run named \(.) on the last merged pull requests"))' \
     --argjson app "$ACTIONS_APP_ID" <<<"$out" >&2
   exit 2
 fi
@@ -187,11 +280,12 @@ jq -e 'type == "object"' "$policy" >/dev/null 2>&1 || die "policy is not a JSON 
 # --- validate: every key must be a field the REST API takes (a made-up field is a false rule) ---
 # RULE_PARAMS: each ruleset rule type and its parameters, {type: [required, optional]}, from
 # GitHub's REST schema (components/schemas/repository-rule-*, the oneOf of repository-rule; docs:
-# https://docs.github.com/rest/repos/rules#create-a-repository-ruleset; read 2026-10-25).
+# https://docs.github.com/rest/repos/rules#create-a-repository-ruleset; read 2026-10-25). `update` may
+# stand without its parameter: GitHub answers so for a ruleset that was sent with it (2026-12-26).
 RULE_PARAMS='{
   "creation": [[], []], "deletion": [[], []], "non_fast_forward": [[], []], "required_linear_history": [[], []],
   "required_signatures": [[], []], "license_compliance_scanning": [[], []],
-  "update": [["update_allows_fetch_and_merge"], []],
+  "update": [[], ["update_allows_fetch_and_merge"]],
   "merge_queue": [["check_response_timeout_minutes", "grouping_strategy", "max_entries_to_build", "max_entries_to_merge",
                    "merge_method", "min_entries_to_merge", "min_entries_to_merge_wait_minutes"], []],
   "required_deployments": [["required_deployment_environments"], []],
@@ -214,7 +308,7 @@ RULE_PARAMS='{
 bad="$(jq -r --argjson params "$RULE_PARAMS" '
   def known($ks): to_entries[] | select(.key | startswith("_") | not) | select(.key | IN($ks[]) | not) | .key;
   def lacks($ks): $ks[] as $k | select(has($k) | not) | $k;
-  ( known(["branch", "protection", "rulesets", "unexpressed"]) | "top-level key \(.)" ),
+  ( known(["branch", "protection", "rulesets", "merge_checks", "unexpressed"]) | "top-level key \(.)" ),
   ( select(has("protection") | not) | "top-level key protection is missing (null: no classic protection)" ),
   ( .protection | select(. != null and type != "object") | "protection must be an object or null" ),
   ( .protection | objects | known(["required_status_checks", "enforce_admins", "required_pull_request_reviews",
@@ -225,7 +319,9 @@ bad="$(jq -r --argjson params "$RULE_PARAMS" '
   ( (.rulesets // [])[] | .name as $n
     | ( known(["name", "target", "enforcement", "bypass_actors", "conditions", "rules"]) | "ruleset \($n): key \(.)" ),
       ( select((.name | type) != "string" or .name == "") | "a ruleset has no name" ),
-      ( select((.bypass_actors // []) != []) | "ruleset \($n): bypass_actors must be empty (the only bypass actor is the App, from FACTORY_APP_ID)" ),
+      ( (.bypass_actors // [])[] | select((.actor_type == "Integration" and .bypass_mode == "pull_request" and (.actor_id | type) == "number")
+                                          or (.actor_type == "DeployKey" and .bypass_mode == "always" and .actor_id == null) | not)
+        | "ruleset \($n): bypass_actors may hold only an App for pull requests only and the deploy keys (an App that always passes comes from FACTORY_APP_ID)" ),
       ( .conditions // {} | ( known(["ref_name"]) | "ruleset \($n): conditions.\(.)" ),
                             ( .ref_name // {} | known(["include", "exclude"]) | "ruleset \($n): conditions.ref_name.\(.)" ) ),
       ( (.rules // [])[] | .type as $t
@@ -256,41 +352,6 @@ APP_ID="${FACTORY_APP_ID:-}"
 REPO="$(resolve_repo "$repo")"
 BRANCH="$(jq -r '.branch // "main"' "$policy")"
 [[ "$BRANCH" =~ ^[A-Za-z0-9._/-]+$ ]] || die "bad branch name '$BRANCH'"
-
-# Compare only what the policy names: project the current state onto the desired shape.
-JQ_LIB='
-  def strip: walk(if type == "object" then with_entries(select(.key | startswith("_") | not)) else . end);
-  def canon: walk(if type == "array"
-                  then sort_by(if type == "object" then [(.type // ""), (.actor_id // 0), (.name // ""), (.context // "")] else . end)
-                  else . end);
-  def shape($w):
-    if ($w | type) == "object" then
-      (if type == "object" then . else {} end) as $c
-      | reduce ($w | keys[]) as $k ({}; .[$k] = ($c[$k] | shape($w[$k])))
-    elif ($w | type) == "array" then
-      (if type == "array" then . else [] end) as $c
-      | if ($c | length) != ($w | length) then $c else [range(0; $w | length) as $i | $c[$i] | shape($w[$i])] end
-    else . end;
-  def same($want): (canon | shape($want | canon)) == ($want | canon);
-  def actors: if . == null then null
-              else {users: [(.users // [])[].login], teams: [(.teams // [])[].slug], apps: [(.apps // [])[].slug]} end;
-  # GET branch protection answers {enabled: bool} objects and urls; PUT takes plain values.
-  def protection_as_put:
-    { required_status_checks: (.required_status_checks | if . == null then null else {strict, contexts} end),
-      enforce_admins: (.enforce_admins.enabled // false),
-      required_pull_request_reviews: (.required_pull_request_reviews | if . == null then null else
-        (del(.url)
-         | if has("dismissal_restrictions") then .dismissal_restrictions |= actors else . end
-         | if has("bypass_pull_request_allowances") then .bypass_pull_request_allowances |= actors else . end) end),
-      restrictions: (.restrictions | actors),
-      required_linear_history: (.required_linear_history.enabled // false),
-      allow_force_pushes: (.allow_force_pushes.enabled // false),
-      allow_deletions: (.allow_deletions.enabled // false),
-      block_creations: (.block_creations.enabled // false),
-      required_conversation_resolution: (.required_conversation_resolution.enabled // false),
-      lock_branch: (.lock_branch.enabled // false),
-      allow_fork_syncing: (.allow_fork_syncing.enabled // false) };
-'
 
 # --- read the current state ---
 prot_path="repos/$REPO/branches/$BRANCH/protection"
@@ -338,7 +399,7 @@ while IFS= read -r rs; do
   if jq -e --argjson w "$rs" "$JQ_LIB same(\$w)" <<<"$cur" >/dev/null; then action=noop; else action=update; fi
   add_call "$action" PUT "repos/$REPO/rulesets/$id" "$rs" "ruleset $name"
 done < <(jq -c --arg app "$APP_ID" --arg nq "$NATIVE_QUEUE" "$JQ_LIB (.rulesets // [])[] | strip
-  | .bypass_actors = (if \$app == \"\" then []
+  | .bypass_actors = (.bypass_actors // []) + (if \$app == \"\" then []
                       else [{actor_id: (\$app | tonumber), actor_type: \"Integration\", bypass_mode: \"always\"}] end)
   | if \$nq == \"yes\" then . else .rules |= map(select(.type != \"merge_queue\")) end" "$policy")
 skipped="$(jq -c --arg nq "$NATIVE_QUEUE" --arg ot "$OWNER_TYPE" '[if $nq == "yes" then empty else
@@ -380,7 +441,7 @@ if [ "$json" = 1 ]; then printf '%s\n' "$out"; else
     (.unmanaged_rulesets[] | "# unmanaged ruleset on GitHub, not in the policy (left alone): \(.)"),
     (.skipped_rules[] | "# skipped: rule \(.rule) of ruleset \(.ruleset), not sent: \(.why)"),
     (.unexpressed[] | "# NOT EXPRESSIBLE on GitHub, not enforced: \(.rule). \(.why) See \(.adr // "the policy").") ,
-    (.app_bypass // empty | "# bypass actor: GitHub App \(.actor_id) (\(.actor_type), \(.bypass_mode)), the only one, on ruleset(s) \(.rulesets | join(", ")) (FACTORY_APP_ID)"),
+    (.app_bypass // empty | "# bypass actor: GitHub App \(.actor_id) (\(.actor_type), \(.bypass_mode)), on ruleset(s) \(.rulesets | join(", ")) (FACTORY_APP_ID)"),
     (if .mode == "dry-run" then
        "# dry run: \([.calls[] | select(.action != "noop")] | length) write(s) planned, none sent; --apply to send"
      else "# applied \([.results[] | select(.result == "ok")] | length) of \(.results | length) write(s)" end)

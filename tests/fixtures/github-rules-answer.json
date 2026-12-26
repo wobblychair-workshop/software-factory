@@ -1,0 +1,78 @@
+{
+  "repo": "wobblychair-workshop/software-factory",
+  "protection": null,
+  "rulesets": [
+    {
+      "name": "main",
+      "target": "branch",
+      "enforcement": "active",
+      "bypass_actors": [
+        {
+          "actor_id": null,
+          "actor_type": "DeployKey",
+          "bypass_mode": "always"
+        },
+        {
+          "actor_id": 6384459,
+          "actor_type": "Integration",
+          "bypass_mode": "pull_request"
+        }
+      ],
+      "conditions": {
+        "ref_name": {
+          "exclude": [],
+          "include": [
+            "refs/heads/main"
+          ]
+        }
+      },
+      "rules": [
+        {
+          "type": "update"
+        }
+      ]
+    },
+    {
+      "name": "tags",
+      "target": "tag",
+      "enforcement": "active",
+      "bypass_actors": [],
+      "conditions": {
+        "ref_name": {
+          "exclude": [],
+          "include": [
+            "~ALL"
+          ]
+        }
+      },
+      "rules": [
+        {
+          "type": "creation"
+        },
+        {
+          "type": "update"
+        },
+        {
+          "type": "deletion"
+        }
+      ]
+    }
+  ],
+  "checks": [
+    "attest-verify",
+    "build-test",
+    "commit-check",
+    "context",
+    "dependencies",
+    "depends-on",
+    "desk",
+    "flaky",
+    "halt-guard",
+    "owners",
+    "rails-proof",
+    "scan",
+    "scope",
+    "tamper",
+    "tier-order"
+  ]
+}
