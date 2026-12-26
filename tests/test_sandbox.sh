@@ -4,8 +4,9 @@
 #
 # Offline, in a made-up home: stand-ins for systemctl, df and findmnt, and a `sudo` that must never be called.
 # The cases live-* start real rooms on a slice of their own, 200 MB, set at run time and taken back at the end, on a
-# plain folder and with tests/fakes/sandbox/pasta in pasta's place. They need this user's systemd and bubblewrap;
-# without them they say SKIP in one line. pasta itself, a mounted image and Claude Code are in none of these cases.
+# plain folder. They need this user's systemd and bubblewrap; without them they say SKIP in one line. They use the real
+# pasta where it is installed. The cases *-fake-pasta always use tests/fakes/sandbox/pasta, and so do the others where
+# there is no real one. A mounted image and Claude Code are in none of these cases.
 set -euo pipefail
 # shellcheck source=tests/fakes/lib.sh
 . "$(dirname "$0")/fakes/lib.sh"
@@ -351,7 +352,7 @@ case_probe_follows_the_ceiling() {
 }
 
 # ---- live: real rooms on a stand-in ------------------------------------------------------------------
-live_world() {  # 1 and one line when this computer cannot
+live_world() {  # live_world [fake]: 1 and one line when this computer cannot
   export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
   SL="sbxt$$x$RANDOM.slice"
   local c got
@@ -378,7 +379,8 @@ F
   BOX="$HOME/agent-sandbox" SHARE="$HOME/.local/share/agent-sandbox"
   mkdir -p "$BOX/agent" "$BOX/node" "$SHARE" "$HOME/.ssh"
   echo canary >"$HOME/canary"; echo canary >"$HOME/.ssh/key"
-  export PATH="$FAKES_DIR/sandbox:$PATH"
+  PASTA=real
+  if [ "${1:-}" = fake ] || ! command -v pasta >/dev/null; then PASTA=fake; export PATH="$FAKES_DIR/sandbox:$PATH"; fi
 }
 # A made-up home under /tmp lies below the room's own /tmp, so what a room writes beside its folder lands there, on
 # the image. Then only the look from outside counts; with TMPDIR elsewhere the write itself must fail, as in a real home.
@@ -422,6 +424,18 @@ case_live_walls() {
   inside enter 'command cat'; check "a folder that an ended unit left is swept" eq "$RC $(ls "$BOX/.tmp")" "0 lock"
   RC=0; OUT="$(echo word | "$SB" enter -- cat 2>&1)" || RC=$?; check "standard input goes in" eq "$RC $OUT" "0 word"
 }
+rights() {  # what the kernel says of a process in each kind of room, and of one that was started by another
+  local kind
+  live_world "$@" || return 0
+  for kind in enter node; do
+    # shellcheck disable=SC2016
+    inside "$kind" 'grep -E "^(NoNewPrivs|Cap(Inh|Prm|Eff|Amb)):" /proc/self/status | tr -d "\t"; bash -c "grep NoNewPrivs /proc/self/status" | tr -d "\t"'
+    check "$kind starts with the $PASTA pasta, and says nothing of its own" eq "$RC $ERR" "0 "
+    check "  no right is in force, and none can be won" eq "$OUT" "$(printf '%s:0000000000000000\n' CapInh CapPrm CapEff CapAmb; printf 'NoNewPrivs:1\nNoNewPrivs:1')"
+  done
+}
+case_live_rights() { rights; }
+case_live_rights_fake_pasta() { rights fake; }
 case_live_node() {
   live_world || return 0
   ln -s "$BOX/node" "$HOME/.old-name"
@@ -488,8 +502,8 @@ case_live_ceiling() {
   check "  and the step inside the unit by itself" eq "$RC" 2
   check "  nothing ran" eq "$(find "$BOX/agent" "$BOX/node" -name ran)" ""
 }
-case_live_network() {
-  live_world || return 0
+case_live_network_fake_pasta() {
+  live_world fake || return 0
   local own gw tries
   own="$(ip -o addr show | awk '{ sub(/\/.*/, "", $4); if ($4 !~ /^127\./ && $4 != "::1" && $4 !~ /^fe80/) print $4 }')"
   gw=""; ! grep -qi microsoft /proc/version || gw="$(ip route show default | awk '{ print $3 }')"
@@ -514,6 +528,32 @@ for a in sys.argv[1:]:
     unshare -Ur ip route flush table local 2>/dev/null && echo CHANGED; :'
   check "  the room cannot change its network" eq "$RC $OUT" "0 "
 }
+case_live_network() {  # the real pasta alone: what listens on this computer, tried from outside and from inside
+  live_world || return 0
+  [ "$PASTA" = real ] || { echo "    SKIP no pasta on this computer"; return 0; }
+  local own tries port pid
+  own="$(ip -o -4 addr show | awk '{ sub(/\/.*/, "", $4); print $4 }')"
+  python3 -c 'import socket, sys
+s = socket.socket(); s.bind(("0.0.0.0", 0)); s.listen(64); open(sys.argv[1] + ".new", "w").write(str(s.getsockname()[1]))
+import os; os.rename(sys.argv[1] + ".new", sys.argv[1])
+while True: c, _ = s.accept(); c.close()' "$WORLD/port" & pid=$!
+  while [ ! -e "$WORLD/port" ]; do sleep 0.1; done
+  port="$(command cat "$WORLD/port")"
+  tries='
+import socket, sys
+for a in sys.argv[2:]:
+    s = socket.socket(); s.settimeout(3)
+    try: s.connect((a, int(sys.argv[1]))); print("OPEN")
+    except OSError: print("closed")
+'
+  # shellcheck disable=SC2086  # one word for each address
+  check "from outside each address of this computer answers" eq "$(python3 -c "$tries" "$port" $own | sort | uniq -c | xargs)" "$(wc -w <<<"$own") OPEN"
+  # shellcheck disable=SC2086
+  sb enter -- python3 -c "$tries" "$port" $own; check "  from enter none does" eq "$RC $(sort <<<"$OUT" | uniq -c | xargs)" "0 $(wc -w <<<"$own") closed"
+  # shellcheck disable=SC2086
+  sb node -- python3 -c "$tries" "$port" $own; check "  nor from node" eq "$RC $(sort <<<"$OUT" | uniq -c | xargs)" "0 $(wc -w <<<"$own") closed"
+  kill "$pid"
+}
 case_live_signal() {
   live_world || return 0
   local pid n=0
@@ -524,10 +564,21 @@ case_live_signal() {
   kill -TERM "$pid"
   RC=0; wait "$pid" || RC=$?
   check "a TERM to sandbox.sh ends the unit" eq "$(units)" 0
-  check "  and does not look like a success" test "$RC" != 0
+  check "  and does not look like a success" eq "$RC" 143
+  # Before there is a unit: the signal is not lost, and nothing goes on without its caller.
+  rm "$BOX/agent/up"
+  mkdir "$WORLD/late"
+  printf '#!/usr/bin/env bash\n: >"%s/asked"\nsleep 1\nexec "%s" "$@"\n' "$WORLD" "$(command -v systemd-run)" >"$WORLD/late/systemd-run"
+  chmod +x "$WORLD/late/systemd-run"
+  PATH="$WORLD/late:$PATH" "$SB" enter -- bash -c 'sleep 2; : >"$HOME/up"' >/dev/null 2>&1 </dev/null & pid=$!
+  while [ ! -e "$WORLD/asked" ] && kill -0 "$pid" 2>/dev/null; do sleep 0.1; done
+  kill -TERM "$pid"
+  RC=0; wait "$pid" || RC=$?
+  check "a TERM before there is a unit ends it too" eq "$RC $(units)" "143 0"
+  sleep 2.5; check "  and the command did not go on" gone "$BOX/agent/up"
 }
 
 for c in ${CASES:-setup-only-looks setup-apply setup-overwrites-no-file-of-the-person setup-smaller-never-larger status status-names-outside-connections attach remove \
   start-refuses gate standin run-and-join-refuse probe-follows-the-ceiling \
-  live-walls live-node live-ceiling live-network live-signal}; do run_case "$c"; done
+  live-walls live-rights live-rights-fake-pasta live-node live-ceiling live-network live-network-fake-pasta live-signal}; do run_case "$c"; done
 [ "$FAILED" = 0 ]
