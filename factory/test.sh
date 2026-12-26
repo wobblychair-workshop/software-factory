@@ -14,8 +14,8 @@
 #   1. /run/factory/changed-paths, when it is there. fleet's room for tests shows no git (its .git names a
 #      folder outside the room), so the bwrap shim writes this list on the host, from the node's clone, and
 #      mounts it read-only. A list that is not well-formed is a doubt: full.
-#   2. else git: the merge base of HEAD with $GATE_BASE (CI names it) or with origin/main, against what
-#      lies on the disk, files that git does not track included.
+#   2. else git: the merge base of HEAD with $GATE_BASE (CI names it), with origin/main, or in fleet's mirror
+#      with its branch `base`, against what lies on the disk, files that git does not track included.
 # Never from a file that a build could have written: none in the worktree is believed.
 set -euo pipefail
 export LC_ALL=C
@@ -38,10 +38,13 @@ from_list() {  # the file's shape: factory/bin/lib/bwrap-shim, changed_list
 }
 
 from_git() {
-  local top base mb meta p raw
+  local top ref base mb meta p raw
   command -v git >/dev/null || return 1
   top="$(git rev-parse --show-toplevel 2>&1)" && [ "$top" = "$(pwd -P)" ] || return 1
-  base="$(git rev-parse -q --verify "${GATE_BASE:-refs/remotes/origin/main}^{commit}" 2>&1)" || return 1
+  ref="${GATE_BASE:-refs/remotes/origin/main}"
+  # fleet's mirror, where a model builds: no remote at all, and the commit it started from is the branch `base`.
+  if [ -z "${GATE_BASE:-}" ] && [ -z "$(git remote)" ] && ! git rev-parse -q --verify "$ref" >/dev/null; then ref=refs/heads/base; fi
+  base="$(git rev-parse -q --verify "$ref^{commit}" 2>&1)" || return 1
   mb="$(git merge-base "$base" HEAD 2>&1)" || return 1
   raw="$(mktemp)" || return 1
   if ! git diff --raw -z --no-renames --no-ext-diff --no-textconv --abbrev=40 "$mb" >"$raw"; then rm -f "$raw"; return 1; fi

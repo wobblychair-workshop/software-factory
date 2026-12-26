@@ -53,3 +53,11 @@ On GitHub's runner the job `build-test` has the whole history, and `GATE_BASE` n
   the job `scope` refuses it, and so does whoever merges.
 - Known limit: the full suite was not made to pass in the room. Tickets about the factory itself still meet that.
 - When the shim goes (ADR-0006, Removal), something else must bring the list, or each build costs the full suite.
+
+## Amendment (2026-12-26): the model's room gets the small gate too
+
+Point 3 left the model's own `make test` at the full suite. The first real build showed the price: fleet tells the model to
+run the gate commands, so a program of two lines spent most of its time on the factory's own tests, inside a wall clock
+of 45 minutes. Two things stood in the way, and `test.sh` handles both now: fleet's mirror has no remote, so the base is its
+branch `base`; and fleet writes `.claude/settings.local.json` before the model starts, which `.gitignore` now names. This
+decides only what the model runs for itself. The gate that counts runs in the tests' room, on the host's list, as before.

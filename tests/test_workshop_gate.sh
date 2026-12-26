@@ -84,6 +84,21 @@ case_doubts() {
   setup; toy; echo x >"$R/workshop/toy/$(printf 'a\nb')"; commit odd; is_full "a path with a newline" "a path that cannot be read safely"
 }
 
+# The model's room: git decides there. fleet's mirror has no remote, its branch `base` is where the build started, and
+# fleet has put its allowlist into the worktree before the model starts.
+case_model_room() {
+  local f=.claude/settings.local.json
+  setup; command cp "$REPO_ROOT/.gitignore" "$R/.gitignore"; commit ignore
+  git -C "$R" branch base; git -C "$R" update-ref -d refs/remotes/origin/main
+  toy; mkdir "$R/.claude"; echo '{"permissions": {"allow": ["Bash(make test)"]}}' >"$R/$f"; gate
+  check "a build in fleet's mirror, with fleet's allowlist: its own test alone" eq "$RC $(ran)" "0 ran-toy "
+  echo x >"$R/loose"; is_full "one file outside" loose; rm "$R/loose"
+  echo '{}' >"$R/.claude/settings.json"; is_full "another file in .claude/" .claude/settings.json; rm "$R/.claude/settings.json"
+  git -C "$R" remote add origin "$WORLD/nowhere"; is_full "a clone whose origin/main is gone, with a branch base" "no base to compare with"
+  git -C "$R" remote remove origin
+  git -C "$R" add -f "$f"; is_full "the allowlist, once git tracks it" "$f"
+}
+
 # CI: a detached head, a base that GATE_BASE names, and the base's checkout in ./.base (gates.yml).
 case_ci() {
   setup; toy; commit build
@@ -136,5 +151,5 @@ case_this_repo() {
   echo "    INFO $n builds"
 }
 
-for c in three-ways doubts ci room this-repo; do run_case "$c"; done
+for c in three-ways doubts model-room ci room this-repo; do run_case "$c"; done
 [ "$FAILED" = 0 ]
