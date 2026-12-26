@@ -44,7 +44,8 @@ or the slot stopped at a gate; 1 an operational error or a fleet failure that ne
    Issue's `Ticket: <id>` line names the ticket.
 3. **Fetch** `origin main` and `origin ticket/<id>/*`.
 4. **Worktree** `.worktrees/<id>`, detached: at the newest lapsed `ticket/<id>/*` branch if one
-   exists (its outcome trailers, commits and files go to fleet as `--dead-end-file`), else at
+   exists (its outcome trailers, commits and files go to fleet as `--dead-end-file`,
+   but not at fleet 1.12.0, which cannot read that file), else at
    `origin/main`. `agent.lock` is rendered from the ticket's `rails` (`lib/ralon-lock.sh`).
 5. **Build**:
    ```

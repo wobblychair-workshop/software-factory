@@ -30,7 +30,8 @@
 #                ineligible}, kept in the slot state across a pause or a PR retry; the hand-off, and a
 #                desk label, also remove `rebase-strike`
 #   worktree     .worktrees/<id>, detached, at the newest lapsed origin/ticket/<id>/* branch (its
-#                dead-end material goes to fleet's --dead-end-file) or at origin/main (always on a
+#                dead-end material goes to fleet's --dead-end-file, but not at fleet pin 1.12.0,
+#                which cannot read that file: ADR-0005 decision 6) or at origin/main (always on a
 #                rebase strike); agent.lock rendered by lib/ralon-lock.sh
 #   budget       maxStrikes and wallClockMinutes of the claim's weight (budget.json), each replaced
 #                by the ticket's own `budget` object from `adlc ticket show` in the worktree when it
@@ -44,8 +45,8 @@
 #                fleet: ADR-0005 decision 2; it wraps the loop's own tamperguard step). <m> is a
 #                disposable bare mirror, $FACTORY_HOME/run/mirrors/<run id>.git, holding only the
 #                base commit (fleet's allowlist egress needs bounded reads, which need it; ADR-0005).
-#                While the fleet pin is exactly 1.12.0, fleet runs as `env PATH=<shim dir>:$PATH
-#                <fleet> …`: <shim dir> is $FACTORY_HOME/run/bwrap-shim/slot-<n>, holding `bwrap`
+#                While the fleet pin is exactly 1.12.0, fleet runs as `env PATH=<shim
+#                dir>:<reviewer's room>:$PATH <fleet> …` (the room: ADR-0010): <shim dir> is $FACTORY_HOME/run/bwrap-shim/slot-<n>, holding `bwrap`
 #                (a link to lib/bwrap-shim, which adds fleet's missing system roots read-only, and a
 #                PID namespace for a room that fleet gives none), `fleet-pin`, and `clone` (this
 #                clone's folder: the shim lists the changed paths from it, ADR-0008). Only fleet's
@@ -432,7 +433,13 @@ wt_make() {
   mkdir -p "$(dirname "$exclude")" "$WT/.factory-run"
   grep -qxF /.factory-run/ "$exclude" 2>/dev/null || printf '/.factory-run/\n' >>"$exclude"
   act "worktree $BASE_KIND"
-  if [ -n "$LAPSED" ]; then run_dead_end "$LAPSED" "$WT/.factory-run/dead-end.md"; act dead-end-material; fi
+  # fleet 1.12.0 stops at preflight whenever it is given a --dead-end-file (ADR-0005 decision 6).
+  DEAD_END=""
+  if [ -n "$LAPSED" ] && [ "$FLEET_PIN" = 1.12.0 ]; then act dead-end-left-out
+  elif [ -n "$LAPSED" ]; then
+    DEAD_END="$WT/.factory-run/dead-end.md"
+    run_dead_end "$LAPSED" "$DEAD_END"; act dead-end-material
+  fi
 }
 
 # ------------------------------------------------------------------ budget
@@ -479,7 +486,7 @@ fleet_argv() {
               --pre-strike-argv "$(jq -cn --arg p "$B/quota-gate.sh" '[$p]')" --pre-strike-env "$pse"
               --model-plane-read bounded --model-plane-git mirror --model-plane-git-mirror "$(mirror_path)"
               --model-plane-egress allowlist)
-  [ -z "$LAPSED" ] || a+=(--dead-end-file "$WT/.factory-run/dead-end.md")
+  [ -z "$DEAD_END" ] || a+=(--dead-end-file "$DEAD_END")
   a+=(--json)
   printf '%s\0' "${a[@]}" | jq -Rsc 'split("\u0000")[:-1]'
 }
