@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
 # fake pasta: the network that pasta makes, with a stand-in for all that lies outside. It takes the exact options that
-# sandbox.sh gives, and starts what stands behind `--` as root of a user namespace, in a network namespace with this
+# sandbox.sh gives, and starts what stands behind `--` as number 0 of a user namespace, in a network namespace with this
 # computer's first address and gateway on `tap0`. At the other end of the cable a second namespace answers for EVERY
 # address, on port 8080, with the word "outside", as pasta would lead to this computer or to the world. No packet
-# leaves the two namespaces.
+# leaves the two namespaces. Like the real one it lays down every right but three before it starts the command: number 0
+# gets them back at that start, but not in a unit with NoNewPrivileges, and then bubblewrap can make no room below it.
 set -euo pipefail
-want='--config-net --foreground --quiet --no-map-gw -t none -u none -T none -U none --dns-forward 169.254.1.1 --'
-got="${*:1:15}"
+want='--config-net --foreground --quiet --no-map-gw -t none -u none -T none -U none --dns-forward 169.254.1.1'
+got="${*:1:14}"
 [ "$got" = "$want" ] || { echo "fake pasta: other options than sandbox.sh gives: $got" >&2; exit 97; }
-shift 15
+shift 14
+[ "$1" != --ipv4-only ] || shift
+[ "$1" = -- ] || { echo "fake pasta: one option more than sandbox.sh gives: $1" >&2; exit 97; }
+shift
 read -r gw dev < <(ip route show default | awk '!n++ { print $3, $5 }')
 addr="$(ip -o -4 addr show dev "$dev" | awk '!n++ { print $4 }')"
 # shellcheck disable=SC2016  # the inner shells read these
@@ -37,6 +41,13 @@ while True:
   ip addr add "$addr" dev tap0; ip link set tap0 up; ip route add default via "$gw"
   echo go >&"${FAR[1]}"
   read -r _ <&"${FAR[0]}"
-  rc=0; "$@" || rc=$?
+  rc=0; python3 -Ic "
+import ctypes, os, sys
+libc = ctypes.CDLL(None, use_errno=True)
+keep = 1 << 10 | 1 << 12 | 1 << 21   # net_bind_service, net_admin, sys_admin
+head = (ctypes.c_uint32 * 2)(0x20080522, 0); data = (ctypes.c_uint32 * 6)(keep, keep, 0, 0, 0, 0)
+if libc.capset(head, data): sys.exit(\"fake pasta: capset: \" + os.strerror(ctypes.get_errno()))
+os.execvp(sys.argv[1], sys.argv[1:])
+" "$@" || rc=$?
   kill "$far"
   exit "$rc"' _ "$addr" "$gw" "$@"

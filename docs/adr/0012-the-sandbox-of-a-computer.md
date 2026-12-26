@@ -27,7 +27,13 @@ had a limit on memory, CPU or disk.
 4. **Three layers for each start:** a unit of the user's systemd in the slice; a network namespace of `pasta`, which needs no
    root; bubblewrap. The room holds `/usr`, a few files of `/etc`, the one folder, and the programs on a list that `setup`
    writes. It has no line of the real `passwd`, whose fifth field can hold a person's name.
-5. **The network leads out and not back.** pasta forwards no port. Each address of the computer becomes an address of the namespace itself,
+   - The unit does not set `NoNewPrivileges`, and a unit file that names the slice must not set it either. pasta lays down all rights
+     but three before it starts its command, and under that property the command gets none back: bubblewrap cannot make its
+     user namespace then, and nothing starts. bubblewrap sets the property itself, for all that runs in the room, and no
+     right is in force there. The tests look at both from inside each kind of room.
+   - A unit that names the slice by itself (a timer's) goes straight to the second layer. So its file carries what `enter` and
+     `node` give their units: `OOMPolicy=continue`, `LimitCORE=0`, `UMask=0077` and `AssertPathIsMountPoint=`.
+5. **The network leads out and not back.** pasta forwards no port. On a computer with no way out over IPv6 it is started for IPv4 alone. Each address of the computer becomes an address of the namespace itself,
    so nothing that is sent to it leaves. A rule that prohibits it is not enough: a socket that is bound to the device goes round it.
    The home network and a VPN stay as near as they are for every program of the computer.
 6. **The look comes twice.** Outside, before a unit is made; and in the unit, from the kernel: the slice, its ceiling, the mount.
@@ -48,4 +54,5 @@ had a limit on memory, CPU or disk.
 - On WSL the space that is freed inside goes back to the Linux disk, not by itself to the Windows drive. Windows' own address
   on the home network cannot be seen from Linux, so it is not closed. Multicast and broadcast are not closed either.
 - `tests/test_sandbox.sh` starts real rooms on a slice of 200 MB where there is a systemd of the user, and says SKIP where there
-  is none. There a stand-in takes pasta's place. pasta and the mounted image are tried on a real computer.
+  is none. It takes the real pasta where that is installed, and a stand-in elsewhere, which lays down its rights as the real one
+  does. The mounted image is tried on a real computer.

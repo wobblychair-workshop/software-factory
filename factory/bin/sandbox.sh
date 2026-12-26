@@ -115,7 +115,7 @@ look() {  # one line for each thing that is missing; nothing when the sandbox ca
 
 # ---- enter and node, step 1: outside -------------------------------------------------------------
 start() {  # start <agent|node> [--socket P | --show P]... [-- <command>...]
-  local kind="$1" missing unit pid v rc=0
+  local kind="$1" missing unit pid v rc=0 ended=0
   local -a pass=() env=() io=(--pipe) run
   shift
   while [ $# -gt 0 ] && [ "$1" != -- ]; do
@@ -147,24 +147,31 @@ start() {  # start <agent|node> [--socket P | --show P]... [-- <command>...]
     [ -z "${!v:-}" ] || env+=("--setenv=$v=${!v}")
   done
   unit="agent-sandbox-$kind-$$-$RANDOM.service"
+  # No NoNewPrivileges here: pasta gives most of its rights away, and under that property the program that it starts gets
+  # none back, so bubblewrap could make no room. bubblewrap itself sets it, for all that runs in the room.
   # OOMPolicy=continue: one process that is ended at the ceiling must not end the whole session. The Assert is a
   # second look; systemd-run answers 0 when it fails, which is why look() comes first.
-  env+=(--slice="$SANDBOX_SLICE" -p NoNewPrivileges=yes -p OOMPolicy=continue -p LimitCORE=0 -p UMask=0077)
+  env+=(--slice="$SANDBOX_SLICE" -p OOMPolicy=continue -p LimitCORE=0 -p UMask=0077)
   [ "$PLAIN" = 1 ] || env+=(-p "AssertPathIsMountPoint=$BOX")
   if [ -t 0 ] && [ -t 1 ]; then io=(--pty); fi
   pass=("${pass[@]//\$/\$\$}")   # systemd fills in $NAME in a command it starts; $$ is its word for one $
   run=(systemd-run --user --quiet --wait --collect --unit="$unit" "${io[@]}" "${env[@]}" -- /usr/bin/env bash "$SELF" "${pass[@]}")
   [ "${io[0]}" = --pipe ] || exec "${run[@]}"
   # Without a terminal a signal to this script must reach the unit, which is no child of it.
+  trap 'ended=130' INT
+  trap 'ended=143' TERM
+  trap 'ended=129' HUP
   "${run[@]}" <&0 &
   pid=$!
-  # shellcheck disable=SC2064  # expand now: unit is local
-  trap "systemctl --user stop '$unit'" INT TERM HUP
   while :; do
     rc=0
-    wait "$pid" || rc=$?
+    wait "$pid" || rc=$?   # a signal ends the wait, not the unit
     kill -0 "$pid" 2>/dev/null || break
+    # The unit may not be there yet: then ask again.
+    while [ "$ended" != 0 ] && kill -0 "$pid" 2>/dev/null && ! systemctl --user stop "$unit" 2>/dev/null; do sleep 0.2; done
   done
+  # systemd-run answers 0 for a unit that was stopped. After a signal this script never does.
+  [ "$ended" = 0 ] || rc="$ended"
   exit "$rc"
 }
 
@@ -234,6 +241,7 @@ addresses_to_close() {  # each address of this computer, but for the loopback th
 
 in_unit() {  # in_unit <agent|node> <cwd> [--socket P | --show P]... -- <command>...
   local kind="$1" cwd="$2" group folder t name line f rc=0
+  local -a v4=()
   shift 2
   # Again, from the kernel this time: what the outside looked at may have changed.
   group="$(sandbox_cgroup)" || refuse "this unit is not in $SANDBOX_SLICE"
@@ -317,7 +325,9 @@ in_unit() {  # in_unit <agent|node> <cwd> [--socket P | --show P]... -- <command
 
   # -T and -U are `auto` when they are not given, and that opens this computer's own ports inside. The gateway's
   # address leads to this computer unless --no-map-gw says otherwise.
-  pasta --config-net --foreground --quiet --no-map-gw -t none -u none -T none -U none --dns-forward "$DNS" \
+  # On a computer with no way out over IPv6 pasta would say so at every start: then it is not asked for one.
+  [ -n "$(ip -6 route show default 2>/dev/null)" ] || v4=(--ipv4-only)
+  pasta --config-net --foreground --quiet --no-map-gw -t none -u none -T none -U none --dns-forward "$DNS" "${v4[@]}" \
     -- /usr/bin/env bash "$SELF" _net "$t" "$@" 8>&- || rc=$?
   chmod -R u+rwX "$t"
   rm -rf "${t:?}" "${t:?}.held"
