@@ -439,8 +439,44 @@ case_main_keeps_moving() {
     eq "$(fakegh_ref refs/heads/main):$(git -C "$FAKE_GH_GIT" ls-tree refs/heads/main factory/HALT)" "$(tail -n1 "$WORLD/moved"):"
 }
 
+# halt.yml's own step, run here: a run that only pretends ends red and says what does stop the factory.
+case_workflow_pretends() {
+  fakegh_setup
+  local wf="$REPO_ROOT/.github/workflows/halt.yml" step rc want main
+  step="$(yq -r '[.jobs.halt.steps[] | select((.run // "") | test("halt-guard.sh --add"))] | .[0].run' "$wf")"
+  main="$(fakegh_ref refs/heads/main)"
+  mkdir -p "$WORLD/r/factory/bin"
+  printf '%s\n' '#!/usr/bin/env bash' 'echo "$*" >"$WORLD/args"' 'echo "{\"result\":\"$HG_SAYS\"}"' 'exit "$HG_RC"' >"$WORLD/r/factory/bin/halt-guard.sh"
+  chmod +x "$WORLD/r/factory/bin/halt-guard.sh"
+  halt_step() {  # halt_step <APPLY> <what halt-guard says> <its exit>: sets rc, writes out and sum
+    rc=0; : >"$WORLD/sum"
+    (cd "$WORLD/r" && export WORLD && APPLY="$1" HG_SAYS="$2" HG_RC="$3" ACTOR=someone REASON=why GITHUB_STEP_SUMMARY="$WORLD/sum" \
+      bash --noprofile --norc -eo pipefail -c "$step") >"$WORLD/out" 2>&1 || rc=$?
+  }
+  want="$(command cat <<'TEXT'
+NOT HALTED. This run changed nothing: this repo has no App that could stop the factory from here.
+The real stop: an approver types /workshop stop in Discord (the desk's computer must be on).
+If that does not answer, the owner of the organization opens
+https://github.com/organizations/wobblychair-workshop/settings/installations
+and chooses "Configure" and then "Suspend" for wobblychair-workshop-bot. That stops every act of the workshop's bot. To stop a friend's computer too, take the person out of the team "builders".
+TEXT
+)"
+  halt_step false dry-run 0
+  check "a pretended halt ends red though halt-guard says 0" eq "$rc" 1
+  check "... it was asked for a dry run" grep -q -- "--dry-run$" "$WORLD/args"
+  check "... the log ends with the text, letter by letter" eq "$(tail -n5 "$WORLD/out")" "$want"
+  check "... and so does the summary" eq "$(tail -n5 "$WORLD/sum")" "$want"
+  halt_step false refused 2
+  check "an actor whom halt-guard refuses reads the same text, red" eq "$rc:$(tail -n5 "$WORLD/out")" "1:$want"
+  halt_step true halted 0
+  check "a halt that acts ends green, without the text" eval '[ "$rc" = 0 ] && grep -q -- "--apply$" "$WORLD/args" && ! grep -q "NOT HALTED" "$WORLD/out"'
+  halt_step true failed 1
+  check "a halt that fails to act ends red with its own answer" eval '[ "$rc" = 1 ] && ! grep -q "NOT HALTED" "$WORLD/out"'
+  check "main did not move" eq "$(fakegh_ref refs/heads/main)" "$main"
+}
+
 for c in no-approval-needed remove-one-approval remove-two-approvals remove-stale-or-author remove-owner-from-head \
-         permission bad-actor dry-run apply already-halted moved-main moved-main-twice main-keeps-moving; do
+         permission bad-actor dry-run apply already-halted moved-main moved-main-twice main-keeps-moving workflow-pretends; do
   run_case "$c"
 done
 [ "$FAILED" = 0 ]

@@ -1,7 +1,6 @@
 # Clock and janitor: owns every time-driven transition. Hourly, one at a time.
-# Dry-run form for a week after any change to this job (gemini-cli pattern): the
-# JANITOR_DRY_RUN variable is flipped by a PR, never by hand. Only JANITOR_DRY_RUN=false applies;
-# unset, true or anything else is a dry run, and a manual dispatch can only narrow it to a dry run.
+# Applies by default, as mirror.yml does. JANITOR_DRY_RUN=true (a repo variable) or a manual dispatch
+# with dry_run narrows a run to printing what it would change.
 name: janitor
 on:
   schedule:
@@ -11,7 +10,7 @@ on:
       dry_run:
         description: "print what would change, change nothing"
         type: boolean
-        default: true
+        default: false
 # Concurrency groups are repo-wide: sharing the mirror's group keeps the janitor from overlapping
 # the mirror job and itself. A pending run is replaced by a newer pending one; the next hour covers it.
 concurrency:
@@ -73,7 +72,7 @@ jobs:
           REVOKE_GH_TOKEN: ${{ steps.app.outputs.token }}
           DISCORD_WEBHOOK: ${{ secrets.SUMMONER_WEBHOOK }}
           SUMMONER_TO: ${{ vars.SUMMONER_TO }}
-          APPLY: ${{ vars.JANITOR_DRY_RUN == 'false' && (github.event_name != 'workflow_dispatch' || inputs.dry_run == false) }}
+          APPLY: ${{ vars.JANITOR_DRY_RUN != 'true' && (github.event_name != 'workflow_dispatch' || inputs.dry_run == false) }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

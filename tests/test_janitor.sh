@@ -533,6 +533,10 @@ EOF
   chmod +x "$WORLD/shim/gh"
   export PATH="$WORLD/shim:$PATH"
   local wired; wired="$(sed -n 's/^ *JANITOR_REVOKE_HOOK: *//p' "$REPO_ROOT/.github/workflows/janitor.yml")"
+  local jw="$REPO_ROOT/.github/workflows/janitor.yml"
+  check "janitor.yml acts by default: only JANITOR_DRY_RUN=true or a dispatch with dry_run narrows it, as in mirror.yml" \
+    eq "$(yq -r '.jobs.janitor.steps[].env.APPLY | select(. != null)' "$jw" | sed 's/JANITOR/MIRROR/'):$(yq -r '.on.workflow_dispatch.inputs.dry_run.default' "$jw")" \
+       "$(yq -r '.jobs.mirror.steps[].env.APPLY | select(. != null)' "$REPO_ROOT/.github/workflows/mirror.yml"):false"
   check "janitor.yml wires the revoke hook" eq "$wired" "./factory/bin/revoke-collaborator.sh --apply"
   check "janitor.yml hands the hook the App token" grep -q 'REVOKE_GH_TOKEN: ${{ steps.app.outputs.token }}' "$REPO_ROOT/.github/workflows/janitor.yml"
   # The workflow's value, from a root whose CODEOWNERS names r2's owner (the repo's own names a team).

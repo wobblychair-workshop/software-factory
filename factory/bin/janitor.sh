@@ -48,13 +48,15 @@
 # --apply refuses (exit 2) unless RUNNER_ENVIRONMENT=github-hosted. Exit 0 done or planned; 1 a
 # read failed, or an action failed or had no hook (the other actions still ran); 2 refused.
 #
-# Environment: FACTORY_NOW, FACTORY_REPO; FACTORY_ADLC (default `npx -y @adlc/cli@1.12.0`);
+# Environment: FACTORY_NOW, FACTORY_REPO; FACTORY_ADLC (default: from factory/adlc, lib/adlc-pin.sh);
 # FACTORY_MIRROR (default factory/bin/mirror.sh); JANITOR_REVOKE_HOOK; JANITOR_PREVIEW_HOOK;
 # DISCORD_WEBHOOK (for summon.sh).
 set -euo pipefail
 PROG=janitor
 # shellcheck source=factory/bin/lib/common.sh
 . "$(dirname "$0")/lib/common.sh"
+# shellcheck source=factory/bin/lib/adlc-pin.sh
+. "$(dirname "$0")/lib/adlc-pin.sh"
 
 usage() { sed -n '2,49p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 1; }
 
@@ -92,7 +94,6 @@ TTL_ARGS=(--argjson now "$NOW" --argjson stale_s "$((STALE_H * 3600))" --argjson
           --argjson retire_s "$((RETIRE_D * 86400))")
 JQ_DEFS='def iso: sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601;'
 
-read -r -a ADLC <<<"${FACTORY_ADLC:-npx -y @adlc/cli@1.12.0}"
 MIRROR="${FACTORY_MIRROR:-$FACTORY_ROOT/factory/bin/mirror.sh}"
 SUMMON="$(cd "$(dirname "$0")" && pwd)/summon.sh"
 export GIT_AUTHOR_NAME="${GIT_AUTHOR_NAME:-factory-janitor}" GIT_AUTHOR_EMAIL="${GIT_AUTHOR_EMAIL:-janitor@factory.invalid}"
@@ -104,6 +105,7 @@ drop_ns() { git for-each-ref --format='delete %(refname)' "$NS/" | git update-re
 # shellcheck disable=SC2317  # invoked by the trap
 cleanup() { drop_ns 2>/dev/null || true; rm -rf "$WORK"; }
 trap cleanup EXIT
+adlc_pinned "$WORK"
 FAILED=0
 COUNT=0
 

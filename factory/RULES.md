@@ -14,8 +14,12 @@
    nothing in the factory depends on a particular reading of them.
 
 The kill switch is `factory/HALT` on `main`. Present means every loop sleeps 30 minutes
-and checks again. Anyone with write access adds it with a one-line PR that needs no
-review; removing it needs two approvals.
+and checks again. `main` is locked, so nobody puts the file there by hand. The real stop:
+an approver types `/workshop stop` in Discord, and the workshop's bot merges a pull request
+that adds only `factory/HALT`, without waiting for a review or a gate. If that does not
+answer, the owner of the organization suspends the bot: organization settings, GitHub Apps,
+"Configure", then "Suspend". Taking the file away is a pull request too, and it needs two
+approvals. The workflow `halt` on GitHub cannot stop anything here: it ends red and says so.
 
 ## A node's needs-desk (the claim-protocol exception)
 

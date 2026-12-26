@@ -106,6 +106,11 @@ world_build() {
   else
     ADLC="npx -y @adlc/cli@1.12.0"
   fi
+  # factory/bin/lib/adlc-pin.sh installs adlc from the lockfile: offline, `npm ci` brings the same adlc.
+  printf '%s\n' '#!/usr/bin/env bash' \
+    'if [ "${1:-}" = ci ] && [ -f package-lock.json ]; then mkdir -p node_modules/.bin' \
+    '  printf "%s\n" "#!/usr/bin/env bash" "exec '"$ADLC"' \"\$@\"" >node_modules/.bin/adlc; chmod +x node_modules/.bin/adlc; exit 0; fi' \
+    'echo "sim npm: only \`npm ci\` in a folder with a lockfile is simulated: $*" >&2; exit 127' >"$SIM/runner-bin/npm"
   chmod +x "$SIM"/runner-bin/*
   [ "$ADLC_MODE" != fake ] || chmod +x "$SIM/bin/adlc"
   RUNNER_PATH="$SIM/runner-bin:$(dirname "$(command -v jq)"):$(dirname "$(command -v git)"):/usr/local/bin:/usr/bin:/bin"

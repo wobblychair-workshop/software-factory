@@ -7,7 +7,9 @@
 #
 # pull_request_target runs main's code with the repo's secrets: this job checks out main only, never a
 # PR head, and reads nothing from the PR but the label. The App's push starts the push workflows, so
-# the summoner's halt notice fires on it. Without the App the job runs --dry-run and says so.
+# the summoner's halt notice fires on it. Without the App nothing can be stopped from here: the job then
+# only pretends (--dry-run), and it ends RED with the way that does stop the factory, so that nobody
+# takes a green run for a halt.
 name: halt
 on:
   workflow_dispatch:
@@ -60,6 +62,14 @@ jobs:
           REASON: "${{ inputs.reason || format('the factory:halt label on #{0}', github.event.issue.number || github.event.pull_request.number) }}"
         run: |
           if [ "$APPLY" = true ]; then mode=--apply; else mode=--dry-run; fi
-          [ "$mode" = --apply ] || echo "halt: FACTORY_APP_ID or FACTORY_APP_KEY is not set, so the halt runs --dry-run (only the App may push to a protected main)" >> "$GITHUB_STEP_SUMMARY"
-          ./factory/bin/halt-guard.sh --add --actor "$ACTOR" --reason "$REASON" "$mode" | tee -a "$GITHUB_STEP_SUMMARY"
-          exit "${PIPESTATUS[0]}"
+          rc=0
+          ./factory/bin/halt-guard.sh --add --actor "$ACTOR" --reason "$REASON" "$mode" | tee -a "$GITHUB_STEP_SUMMARY" || rc=${PIPESTATUS[0]}
+          [ "$mode" = --dry-run ] || exit "$rc"
+          tee -a "$GITHUB_STEP_SUMMARY" <<'TEXT'
+          NOT HALTED. This run changed nothing: this repo has no App that could stop the factory from here.
+          The real stop: an approver types /workshop stop in Discord (the desk's computer must be on).
+          If that does not answer, the owner of the organization opens
+          https://github.com/organizations/wobblychair-workshop/settings/installations
+          and chooses "Configure" and then "Suspend" for wobblychair-workshop-bot. That stops every act of the workshop's bot. To stop a friend's computer too, take the person out of the team "builders".
+          TEXT
+          exit 1
