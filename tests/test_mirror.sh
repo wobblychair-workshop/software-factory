@@ -444,18 +444,18 @@ case_stranger_issues() {
   check "the duplicate is not edited" eq "$(jq -c '.issues[] | select(.number == 20) | .labels' "$FAKE_GH_ISSUES")" '[]'
 }
 
-# say <ticket> <authorAssociation> <body>: a comment on the ticket's Issue, as GitHub lists it.
+# say <ticket> <authorAssociation> <body> [login] [User|Bot]: a comment on the ticket's Issue.
 say() {
   local tmp; tmp="$(mktemp)"
-  jq --argjson n "$(iss "$1" .number)" --arg a "$2" --arg b "$3" \
-    '(.issues[] | select(.number == $n)).comments += [{author: {login: "dev-box-owner"}, authorAssociation: $a, body: $b, createdAt: "2026-10-25T12:00:00Z"}]' \
+  jq --argjson n "$(iss "$1" .number)" --arg a "$2" --arg b "$3" --arg l "${4:-dev-box-owner}" --arg t "${5:-User}" \
+    '(.issues[] | select(.number == $n)).comments += [{author: {login: $l, type: $t}, authorAssociation: $a, body: $b, createdAt: "2026-10-25T12:00:00Z"}]' \
     "$FAKE_GH_ISSUES" >"$tmp" && mv "$tmp" "$FAKE_GH_ISSUES"
 }
-# node_desk <ticket> [hash] [authorAssociation]: what run.sh does when it stops a ticket: the result
+# node_desk <ticket> [hash] [authorAssociation] [login] [User|Bot]: what run.sh does when it stops a ticket: the result
 # comment ending in the marker, then needs-desk added and ready removed in one edit.
 node_desk() {
   say "$1" "${3:-COLLABORATOR}" "$(printf 'Node `dev-box` stopped `%s`: reason `strikes-exhausted`.\n\n%s' "$1" \
-    "$(desk_marker "$1" "${2:-hash-$1}" strikes-exhausted dev-box)")"
+    "$(desk_marker "$1" "${2:-hash-$1}" strikes-exhausted dev-box)")" "${4:-}" "${5:-}"
   gh issue edit "$(iss "$1" .number)" --repo test/repo --add-label needs-desk --remove-label ready >/dev/null
 }
 claim_comment() { say "$1" COLLABORATOR "Claimed by node \`dev-box\`: fleet run \`dev-box-s1-1-2\`, 2 slot(s), expected finish x."; }
@@ -523,13 +523,36 @@ case_node_needs_desk() {
   set_ticket T5 '.completed = true'
   mir --apply
   check "a held ticket completed in the store: its Issue closes" eq "$(iss T5 .state)" '"closed"'
-  check "one needs-desk read per run, of open needs-desk Issues only" \
-    eq "$(fakegh_calls '.[0:2] == ["issue", "list"] and (index("needs-desk") != null) and (index("number,comments") != null) and (index("open") != null)')" \
-       "$(jq -sc 'map(select(.[0:2] == ["ticket", "list"])) | length' "$FAKE_ADLC_LOG")"
+  : >"$FAKE_GH_LOG"
+  mir --apply
+  check "the comments of open needs-desk Issues only are read, once each" \
+    eq "$(jq -r 'select(.[0] == "api") | .[1]' "$FAKE_GH_LOG" | sort)" \
+       "$(jq -r '.issues[] | select(.state == "open" and any(.labels[]; .name == "needs-desk")) | "repos/test/repo/issues/\(.number)/comments?per_page=100"' "$FAKE_GH_ISSUES" | sort)"
   node_desk T3
   before="$(writes)"
-  FAKE_GH_FAIL='--label needs-desk' mir --apply
+  FAKE_GH_FAIL='issues/[0-9]+/comments' mir --apply
   check "the needs-desk read fails: exit 1, nothing written" eval '[ "$RC" = 1 ] && [ "$(writes)" = "$before" ] && has "$ERR" "needs-desk comments"'
+}
+
+# GitHub calls a comment of the workshop's bot NONE or CONTRIBUTOR, never COLLABORATOR.
+case_bot_needs_desk() {
+  mir_setup
+  local t bot='wobblychair-workshop-bot[bot]' ready='["ready","tier:1","w:light"]' desk='["needs-desk","tier:1","w:light"]'
+  for t in T1 T2 T3 T4 T5; do ticket "$t" "ticket $t" "$HDR"; gated "$t"; done
+  mir --apply
+  node_desk T1 hash-T1 NONE "$bot" Bot
+  node_desk T2 hash-T2 CONTRIBUTOR "$bot" Bot
+  node_desk T3 hash-T3 NONE "${bot%\[bot\]}" User     # a person who took the name without the brackets
+  node_desk T4 hash-T4 NONE "$bot" User              # the login alone is not enough
+  node_desk T5 hash-T5 NONE 'other-bot[bot]' Bot     # nor is the type
+  mir --apply
+  check "a marker of the workshop's bot holds, NONE or CONTRIBUTOR" eq "$RC $(labels T1) $(labels T2)" "0 $desk $desk"
+  check "a person whose login only looks alike counts for nothing" eq "$(labels T3)" "$ready"
+  check "the same login that is no Bot counts for nothing" eq "$(labels T4)" "$ready"
+  check "another bot counts for nothing" eq "$(labels T5)" "$ready"
+  say T1 NONE "Claimed by node \`dev-box\`: fleet run \`r\`, 1 slot(s), expected finish x." "$bot" Bot
+  mir --apply
+  check "a claim of the bot after its marker ends the hold" eq "$(labels T1)" "$ready"
 }
 
 case_forecast_file() {
@@ -831,7 +854,7 @@ case_fake_semantics() {
 adlc() { "$FAKES_DIR/adlc" "$@"; }
 
 for c in creates updates-idempotent ready-only-when-gated parent-edge-stale rails-required depends-on-lines dry-run-inert closes-completed all-completed \
-         stranger-issues node-needs-desk forecast-file depends-on-blocked forecast-wave-blocked in-review links \
+         stranger-issues node-needs-desk bot-needs-desk forecast-file depends-on-blocked forecast-wave-blocked in-review links \
          close-removes-gate-labels read-failures-write-nothing refuses-apply workflow fake-semantics; do
   run_case "$c"
 done

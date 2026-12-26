@@ -252,7 +252,9 @@ case_exec() {
 # a room that opens in a worktree of that clone.
 case_changed_list() {
   setup
-  local c="$WORLD/clone" base="$WORLD/shim:$WORLD/real:$PATH" list
+  local c="$WORLD/clone" base="$WORLD/shim:$WORLD/real:$PATH" list t
+  # the computer's own lint tools stay out of it: a script is never bound (case lint-tools)
+  for t in shellcheck actionlint; do printf '#!/bin/sh\n' >"$WORLD/real/$t"; chmod +x "$WORLD/real/$t"; done
   export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
   room() {  # room <folder> [bwrap args...]: a repo-command room that opens there; sets GOT
     local d="$1"; shift
@@ -327,6 +329,40 @@ case_left_alone() {
     eq "$(shim_argv merged 1.12.0 '[]' | jq length)" 34
 }
 
+# `make lint` needs two tools; on a computer without root they lie outside the system roots.
+case_lint_tools() {
+  setup
+  local loc="$WORLD/home/.local/bin" lib="$WORLD/home/lib" usr="$WORLD/root-merged/usr/bin" t
+  mkdir -p "$loc" "$lib"
+  elf() { printf '\177ELF made up\n' >"$1"; chmod +x "$1"; }
+  got() {  # got [bwrap args...]: what a room called by fleet gets of the two, as "source place" lines
+    : >"$WORLD/real.log"
+    PATH="$WORLD/shim:$loc:$usr:$WORLD/real:$WORLD/sys" FACTORY_SHIM_ROOT="$WORLD/root-merged" bwrap --unshare-net "$@" -- true >/dev/null 2>&1
+    jq -r '. as $a | range(length) | select($a[.] | test("(shellcheck|actionlint)$")) | select($a[. - 2] == "--ro-bind") | "\($a[. - 1]) \($a[.])"' "$WORLD/real.log"
+  }
+  tool() { PATH="$loc:$usr:$WORLD/sys" FACTORY_SHIM_ROOT="$WORLD/root-merged" "$SHIM" tool "$@" || echo none; }
+  check "none on PATH: no bind" eq "$(got)" ""
+  elf "$lib/sc"; ln -s "$lib/sc" "$loc/shellcheck"; elf "$loc/actionlint"
+  check "two programs outside the system roots: each bound read-only, from its real file to the place on PATH" \
+    eq "$(got)" "$lib/sc $loc/shellcheck
+$loc/actionlint $loc/actionlint"
+  check "  tool names the place" eq "$(tool 1.12.0 shellcheck) $(tool 1.12.0 actionlint)" "$loc/shellcheck $loc/actionlint"
+  check "  tool: another pin, another name: none" eq "$(tool 1.13.0 shellcheck) $(tool 1.12.0 bash)" "none none"
+  check "a room where fleet binds /: nothing" eq "$(got --ro-bind / /)" ""
+  check "a room with a folder of fleet's own above it (the model's HOME): nothing" eq "$(got --tmpfs "$WORLD/home/")" ""
+  check "called as bwrap-shim argv: nothing (no room of fleet's)" \
+    eq "$(PATH="$loc:$PATH" shim_argv merged 1.12.0 '["--unshare-net","--","true"]' | jq '[.[] | select(test("shellcheck|actionlint"))] | length')" 0
+  echo 1.13.0 >"$WORLD/shim/fleet-pin"
+  check "another pin: nothing" eq "$(got)" ""
+  echo 1.12.0 >"$WORLD/shim/fleet-pin"
+  elf "$usr/actionlint"
+  check "one in the system roots too: the room sees that one, no bind" eq "$(got)" "$lib/sc $loc/shellcheck"
+  printf '#!/bin/sh\n' >"$lib/sc"
+  check "a script is not bound: its interpreter's files would be missing" eq "$(got) $(tool 1.12.0 shellcheck)" " none"
+  rm "$loc/shellcheck"; elf "$lib/sc"; ln -s "$lib/sc" "$usr/shellcheck"
+  check "a link inside the system roots to a file outside: no bind" eq "$(got) $(tool 1.12.0 shellcheck)" " none"
+}
+
 case_probe() {
   setup
   local p
@@ -344,7 +380,7 @@ case_probe() {
 }
 
 cd "$REPO_ROOT"
-for c in fixtures i12 inserts pid-namespace idempotent version-gate exec changed-list left-alone probe; do
+for c in fixtures i12 inserts pid-namespace idempotent version-gate exec changed-list lint-tools left-alone probe; do
   run_case "$c"
 done
 [ "$FAILED" = 0 ]

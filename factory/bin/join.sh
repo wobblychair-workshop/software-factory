@@ -248,6 +248,10 @@ if [ "$(jq -r '.lint.needed // false' <<<"$PROBE")" = true ] && [ "$(uname -s)" 
       al_plane="$d/actionlint"; break
     fi
   done
+  if [ -z "$al_plane" ]; then   # or the shim brings it, as lib/probe.sh asks for shellcheck
+    al_pin="$(sed -n 's/^read -r -a FLEET .*@adlc\/cli@\([^ ]*\) fleet}.*/\1/p' "$(dirname "$0")/run.sh")"
+    al_plane="$(FACTORY_SHIM_ROOT="$al_root" "$(dirname "$0")/lib/bwrap-shim" tool "$al_pin" actionlint 2>/dev/null)" || al_plane=""
+  fi
   if [ "$(uname -m)" = x86_64 ]; then
     al_tgz="actionlint_${ACTIONLINT_PIN}_linux_amd64.tar.gz"
     al_install="curl -fsSLO https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_PIN}/$al_tgz && echo '$ACTIONLINT_SHA256_LINUX_AMD64  $al_tgz' | sha256sum -c - && sudo tar -xzf $al_tgz -C /usr/local/bin actionlint"
