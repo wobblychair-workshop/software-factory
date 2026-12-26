@@ -1,0 +1,28 @@
+{
+  "handle": "wobblychair-workshop-bot",
+  "owner": "wobblychair-workshop-bot",
+  "os": "wsl2",
+  "cpu": 28,
+  "ram_gb": 47,
+  "slots": 4,
+  "heavy_gates": false,
+  "adapters": {
+    "claude-code": "2.1.280"
+  },
+  "review": {
+    "tool": "adversarial-review",
+    "pin": "2.11.1",
+    "same_family": true
+  },
+  "quota_tier": "unknown",
+  "quota_cap": 0.9,
+  "quiet_hours": {
+    "tz": "UTC",
+    "start": "00:00",
+    "end": "00:00"
+  },
+  "accounts": 1,
+  "factory_version": "0.1.0",
+  "last_seen": "2026-12-26T00:28:30Z",
+  "status": "joining"
+}
