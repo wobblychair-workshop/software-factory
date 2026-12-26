@@ -69,6 +69,11 @@
 #        .merged list (the commit the PR landed as), else the entry's own mergeCommitOid, else null;
 #        merged is state == MERGED. 404 for an unknown number.
 #        node_id is "PR_<n>"; draft is the entry's isDraft (default false).
+# api:   (ADR-0011) GET pulls (?state=open|closed|all default open, ?base=, ?sort=created|updated default created,
+#        ?direction=asc|desc default desc, ?per_page= default 30): the list as REST answers it, {number, state,
+#        merged_at, updated_at, head {ref, sha}, base {ref}}; merged_at is null unless the entry is MERGED, else its
+#        mergedAt (updatedAt, createdAt). GET commits/<sha>/check-runs: {total_count, check_runs} from the entry's
+#        checkRuns [{name, app: {id}, status, conclusion}] of the "pulls" entry with that headRefOid; 422 when none has it.
 # api:   (specs/factory-step3-v1 TB10) GET repos/<repo>: {full_name, name, default_branch, owner: {login,
 #        type: FAKE_GH_OWNER_TYPE, default User}}. GET collaborators/<login>/permission: admin for the
 #        repo's owner, write for a login in .collaborators not in .removed_collaborators, else read.
@@ -223,6 +228,32 @@ api() {
     actions/runs|actions/runs/*/jobs|actions/jobs/*/rerun)
       : "${FAKE_GH_ISSUES:?fake gh api actions needs FAKE_GH_ISSUES}"
       actions "$method" "$path" "$query" "$jqx"; return ;;
+    pulls)
+      [ "$method" = GET ] || unsupported "fake gh api: only GET pulls is modeled"
+      out="$(jq -c --arg q "$query" '
+        ($q | split("&") | map(select(. != "") | split("=") | {(.[0]): .[1]}) | add // {}) as $q
+        | (($q.sort // "created") + "At") as $by
+        | [(.pulls // [])[]
+           | select(($q.state // "open") as $s | $s == "all" or ($s == "open") == (.state == "OPEN"))
+           | select($q.base == null or (.baseRefName // "main") == $q.base)]
+        | sort_by(.[$by] // .createdAt // "", .number) | if $q.direction == "asc" then . else reverse end
+        | .[:($q.per_page // "30" | tonumber)]
+        | map({number, state: (if .state == "OPEN" then "open" else "closed" end),
+               merged_at: (if .state == "MERGED" then (.mergedAt // .updatedAt // .createdAt) else null end),
+               updated_at: (.updatedAt // .createdAt),
+               head: {ref: .headRefName, sha: (.headRefOid // "")}, base: {ref: (.baseRefName // "main")}})' \
+        "${FAKE_GH_ISSUES:?fake gh api pulls needs FAKE_GH_ISSUES}")"
+      if [ -n "$jqx" ]; then jq -r "$jqx" <<<"$out"; else printf '%s\n' "$out"; fi
+      return 0 ;;
+    commits/*/check-runs)
+      [ "$method" = GET ] || unsupported "fake gh api: only GET commits/<sha>/check-runs is modeled"
+      local csha="${path#commits/}"; csha="${csha%/check-runs}"
+      jq -e --arg s "$csha" 'any((.pulls // [])[]; .headRefOid == $s)' "${FAKE_GH_ISSUES:?fake gh api check-runs needs FAKE_GH_ISSUES}" >/dev/null ||
+        http_err 422 "No commit found for SHA: $csha"
+      out="$(jq -c --arg s "$csha" '[(.pulls // [])[] | select(.headRefOid == $s) | (.checkRuns // [])[]]
+        | {total_count: length, check_runs: .}' "$FAKE_GH_ISSUES")"
+      if [ -n "$jqx" ]; then jq -r "$jqx" <<<"$out"; else printf '%s\n' "$out"; fi
+      return 0 ;;
     pulls/*)
       [ "$method" = GET ] || unsupported "fake gh api: only GET pulls/<n> is modeled"
       local n="${path#pulls/}" base_sha
@@ -768,7 +799,7 @@ forms() {
     "api POST git/refs" "api PATCH git/refs/*" "api DELETE git/refs/*" \
     "api GET branches/*/protection" "api PUT branches/*/protection" "api DELETE branches/*/protection" \
     "api GET rulesets" "api GET rulesets/*" "api POST rulesets" "api PUT rulesets/*" "api DELETE collaborators/*" \
-    "api GET pulls/*" "api GET actions/runs" "api GET actions/runs/*/jobs" "api POST actions/jobs/*/rerun" \
+    "api GET pulls" "api GET commits/*/check-runs" "api GET pulls/*" "api GET actions/runs" "api GET actions/runs/*/jobs" "api POST actions/jobs/*/rerun" \
     "api GET issues/*/comments" "api GET repos/<repo>" "api GET collaborators/*/permission" "api GET pulls/*/reviews" "api POST git/trees" \
     "api GET environments/*" "api PUT environments/*" "api GET environments/*/deployment-branch-policies" \
     "api POST environments/*/deployment-branch-policies"

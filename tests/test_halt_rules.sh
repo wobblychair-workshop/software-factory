@@ -18,6 +18,7 @@ set -euo pipefail
 MAIN_POLICY="$REPO_ROOT/factory/policy/branch-protection.json"
 NOTE="$REPO_ROOT/tests/sim/desk/factory/policy/branch-protection.json"
 ANSWER="$REPO_ROOT/tests/fixtures/github-rules-answer.json"
+SHARED_GH="$REPO_ROOT/tests/fakes/gh"
 POLICY="$NOTE"
 GATES="$REPO_ROOT/.github/workflows/gates.yml"
 unset FAKE_GH_OWNER_TYPE  # the fake's default (User) unless a case says otherwise
@@ -69,6 +70,21 @@ case_fake_gh_settings() {
     eq "$(gh api repos/test/repo/rulesets/1 | jq -c '[.enforcement, .name, (.rules | length)]')" '["disabled","r1",1]'
   rc=0; gh api repos/test/repo/rulesets/9 >/dev/null 2>&1 || rc=$?
   check "GET of a missing ruleset is 404" eq "$rc" 1
+
+  jq '.pulls = [{number: 1, headRefName: "a", headRefOid: "s1", state: "MERGED", createdAt: "2026-12-01T00:00:00Z", mergedAt: "2026-12-04T00:00:00Z", updatedAt: "2026-12-04T00:00:00Z",
+                 checkRuns: [{name: "x", app: {id: 15368}}]},
+                {number: 2, headRefName: "b", headRefOid: "s2", state: "CLOSED", createdAt: "2026-12-02T00:00:00Z"},
+                {number: 3, headRefName: "c", headRefOid: "s3", baseRefName: "other", state: "CLOSED", createdAt: "2026-12-03T00:00:00Z"},
+                {number: 4, headRefName: "d", headRefOid: "s4", state: "OPEN", createdAt: "2026-12-05T00:00:00Z"}]' "$FAKE_GH_ISSUES" >"$WORLD/p.json"
+  command mv "$WORLD/p.json" "$FAKE_GH_ISSUES"
+  check "GET pulls lists the open ones" eq "$(gh api repos/test/repo/pulls --jq '[.[].number] | tostring')" "[4]"
+  check "GET pulls?state=closed&base=main&sort=updated: the last change first, merged_at null for one that was only closed" \
+    eq "$(gh api 'repos/test/repo/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=30' --jq '[.[] | [.number, .merged_at, .head.sha]] | tostring')" \
+       '[[1,"2026-12-04T00:00:00Z","s1"],[2,null,"s2"]]'
+  check "GET commits/<sha>/check-runs answers the runs of that head" \
+    eq "$(gh api 'repos/test/repo/commits/s1/check-runs?per_page=100' --jq '[.total_count, .check_runs[0].name] | tostring')" '[1,"x"]'
+  rc=0; gh api repos/test/repo/commits/nope/check-runs >/dev/null 2>"$WORLD/err" || rc=$?
+  check "check runs of an unknown commit: 422" eq "$rc:$(command cat "$WORLD/err")" "1:gh: No commit found for SHA: nope (HTTP 422)"
 }
 
 # Classic protection as the step-1 policy held it (before ruling Q2): what a repo that applied it has.
@@ -400,16 +416,21 @@ case "$path" in
   */branches/main/protection) echo "gh: Branch not protected (HTTP 404)" >&2; exit 1 ;;
   */rulesets\?*) jq -c '[.rulesets | to_entries[] | {id: .key, name: .value.name}]' "$ANSWER" ;;
   */rulesets/*) jq -c --argjson i "${path##*/}" --argjson hide "${HIDE:-false}" '.rulesets[$i] + {id: $i} | if $hide then del(.bypass_actors) else . end' "$ANSWER" ;;
-  */pulls\?*) echo '[{"merged_at": "2026-12-26T00:00:00Z", "head": {"sha": "abc"}}, {"merged_at": null, "head": {"sha": "closed"}}]' ;;
-  */commits/abc/check-runs*) jq -c '{check_runs: ([.checks[] | {name: ., app: {id: 15368}}] + [{name: "foreign", app: {id: 1}}])}' "$ANSWER" ;;
+  */pulls\?*|*/commits/*) "$SHARED_GH" api "$path" ;;
   *) echo "shim gh: $path" >&2; exit 9 ;;
 esac | jq -rc "$jqx"
 GH
   chmod +x "$WORLD/shim/gh"
   live() {
     RC=0
-    OUT="$(export WORLD ANSWER; PATH="$WORLD/shim:$PATH" "$BIN/apply-branch-protection.sh" --check --github --repo test/repo --policy "$MAIN_POLICY" 2>"$WORLD/err")" || RC=$?
+    OUT="$(export WORLD ANSWER SHARED_GH; PATH="$WORLD/shim:$PATH" "$BIN/apply-branch-protection.sh" --check --github --repo test/repo --policy "$MAIN_POLICY" 2>"$WORLD/err")" || RC=$?
   }
+  # The merged pull requests and their check runs come from the shared fake: a closed one and another app's run do not count.
+  jq '.pulls = [{number: 1, headRefName: "a", headRefOid: "abc", state: "MERGED", createdAt: "2026-12-26T00:00:00Z",
+                 checkRuns: ([$a[0].checks[] | {name: ., app: {id: 15368}}] + [{name: "foreign", app: {id: 1}}])},
+                {number: 2, headRefName: "b", headRefOid: "closed", state: "CLOSED", createdAt: "2026-12-26T01:00:00Z",
+                 checkRuns: [{name: "never-merged", app: {id: 15368}}]}]' --slurpfile a "$ANSWER" "$FAKE_GH_ISSUES" >"$WORLD/pulls.json"
+  command mv "$WORLD/pulls.json" "$FAKE_GH_ISSUES"
   live
   check "--github builds the same answer from GitHub's calls: exit 0" \
     eq "$RC:$(jq -cS '.answer | del(.repo)' <<<"$OUT")" "0:$(jq -cS 'del(.repo)' "$ANSWER")"
