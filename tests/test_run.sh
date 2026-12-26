@@ -876,17 +876,26 @@ case_resume() {
   git -C "$FAKE_GH_GIT" update-ref refs/heads/ticket/T-run/older-node "$work"
   export FAKE_FLEET_REASON=strikes-exhausted
   loop --once
+  check "a lapsed branch at pin 1.12.0: fleet gets no --dead-end-file, which it cannot read (ADR-0005), and builds" \
+    eq "$(fleet_arg --base) $(fleet_arg --dead-end-file) $(field .fleet.reason) $(field '.actions | map(select(startswith("dead-end"))) | join(" ")')" \
+       "$rec absent strikes-exhausted dead-end-left-out"
   check "a lapsed ticket/T-run/* branch: the worktree base is the newest one" eq "$(jq -c .base <<<"$LAST")" \
     "$(jq -cn --arg s "$rec" '{kind: "lapsed", sha: $s, lapsed: "ticket/T-run/old-node"}')"
   check "  fleet's --base is that branch" eq "$(jq -r '.argv[(.argv | index("--base")) + 1]' "$FAKE_FLEET_LOG")" "$rec"
-  check "  --dead-end-file is passed, absolute, inside the worktree" \
+  check "  the new push builds on it (the lapsed tip is an ancestor)" git -C "$FAKE_GH_GIT" merge-base --is-ancestor "$rec" "$(pushed)"
+  check "  the other node's branch is untouched" eq "$(fakegh_ref refs/heads/ticket/T-run/old-node)" "$rec"
+  check "  the record says lapsed" eq "$(field .actions | jq -r 'index("worktree lapsed") != null')" true
+
+  # a fleet that can read the file gets it
+  run_setup
+  lapsed_branch half.txt
+  export FACTORY_FLEET_PIN=1.12.1 FAKE_FLEET_REASON=strikes-exhausted
+  loop --once
+  check "at another pin: --dead-end-file is passed, absolute, inside the worktree" \
     eq "$(jq -r '.argv[(.argv | index("--dead-end-file")) + 1]' "$FAKE_FLEET_LOG")" "$(jq -r .cwd "$FAKE_FLEET_LOG")/.factory-run/dead-end.md"
   check "  the dead-end material names the lapsed branch" grep -qF 'ticket/T-run/old-node' <<<"$(jq -r .dead_end "$FAKE_FLEET_LOG")"
   check "  and its recorded outcome" grep -qF 'Fleet-Reason: flail' <<<"$(jq -r .dead_end "$FAKE_FLEET_LOG")"
   check "  and its commits and files" eq "$(grep -cE 'fleet worker build|half\.txt' <<<"$(jq -r .dead_end "$FAKE_FLEET_LOG")")" 2
-  check "  the new push builds on it (the lapsed tip is an ancestor)" git -C "$FAKE_GH_GIT" merge-base --is-ancestor "$rec" "$(pushed)"
-  check "  the other node's branch is untouched" eq "$(fakegh_ref refs/heads/ticket/T-run/old-node)" "$rec"
-  check "  the record says lapsed" eq "$(field .actions | jq -r 'index("worktree lapsed") != null')" true
 }
 
 case_lapsed_range() {
@@ -1343,7 +1352,7 @@ case_rebase_none() {
     eq "$RC $(field '"\(.outcome) \(has("rebase")) \([.actions[] | select(startswith("rebase"))] | length)"')" "0 built false 0"
   check "  the worktree is cut at the lapsed ticket/T-run/old-node (E), as before" \
     eq "$(jq -c .base <<<"$LAST")" "$(jq -cn --arg s "$E" '{kind: "lapsed", sha: $s, lapsed: "ticket/T-run/old-node"}')"
-  check "  fleet's --base is E, with --dead-end-file" eq "$(fleet_arg --base) $(fleet_arg --dead-end-file | sed 's#.*/##')" "$E dead-end.md"
+  check "  fleet's --base is E, without --dead-end-file at pin 1.12.0" eq "$(fleet_arg --base) $(fleet_arg --dead-end-file)" "$E absent"
   check "  the PR head was never fetched (no refs/factory/rebase/*)" \
     eq "$(git -C "$WORLD/clone" for-each-ref --format=x refs/factory/rebase | wc -l | tr -d ' ')" 0
   check "  the hand-off removes ready,in-progress only" \

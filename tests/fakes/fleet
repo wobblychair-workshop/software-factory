@@ -38,6 +38,9 @@
 #   $FAKE_FLEET_TRANSCRIPT to .adlc/fleet-logs/<id>.log. The transcript text is also put where real
 #   fleet puts free text (tickets[id].reason, warnings[], results) so a caller that forwards those
 #   fields is caught. $FAKE_FLEET_STRIKES strikes are consumed per call (default 1).
+# --dead-end-file and --charter-file stop at preflight, as the real 1.12.0 does (bin/fleet.mjs starts
+# the run at line 300, before the constant of line 401 that reading such a file needs), unless
+# FACTORY_FLEET_PIN names another version (ADR-0005, decision 6).
 # The JSON document has resultDocument's keys (@adlc/fleet lib/result.mjs at 1.12.0).
 set -euo pipefail
 : "${FAKE_FLEET_LOG:?fake fleet needs FAKE_FLEET_LOG}"
@@ -61,7 +64,7 @@ refused() { jq -cn '{fleetRunId: null, exitCode: 1, reason: "dispatch-refused", 
          results: {}, strikes: {}, strikesConsumed: 0, review: null, tickets: {}, readPolicy: "host", privateTmp: false,
          gitSource: "shared", mirror: null, egress: "open", egressAllowlist: [], homeBinds: [], writableRoots: [],
          warnings: []}'; echo "fleet: $1" >&2; exit 1; }
-tickets="" base=main max=2 json=0 psa="" pse='{}' wall="" conc=1 read="" git="" mirror="" egress=""
+tickets="" base=main max=2 json=0 ext="" psa="" pse='{}' wall="" conc=1 read="" git="" mirror="" egress=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run|--json|--i-am-in-a-disposable-container|--no-pr|--no-complete)
@@ -73,6 +76,7 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] || pre "option '$1' argument missing"
       case "$1" in
         --tickets) tickets="$2" ;;
+        --dead-end-file|--charter-file) ext="$1 $2" ;;
         --base) base="$2" ;;
         --max-strikes) max="$2" ;;
         --wall-clock-minutes) wall="$2" ;;
@@ -112,6 +116,9 @@ if [ -n "$psa" ]; then
     pre "--pre-strike-argv must be a JSON array of strings whose argv[0] is absolute"
   jq -e 'type == "object" and all(.[]; type == "string") and (has("ADLC_MANIFEST_KEY") | not)' <<<"$pse" >/dev/null 2>&1 ||
     pre "--pre-strike-env must be a JSON object of strings without ADLC_MANIFEST_KEY"
+fi
+if [ -n "$ext" ] && [ "${FACTORY_FLEET_PIN:-1.12.0}" = 1.12.0 ]; then
+  pre "$ext: Cannot access 'MAX_EXTENSION_FILE_BYTES' before initialization"
 fi
 [[ "$tickets" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || pre "this fake takes exactly one --tickets id"
 base_sha="$(git rev-parse -q --verify "$base^{commit}")" || pre "base '$base' is not a revision"

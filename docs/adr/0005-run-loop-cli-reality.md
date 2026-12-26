@@ -174,6 +174,14 @@ T9 decisions beyond decisions 1–4:
    (AGENTS.md). The file carries the branch name, its record-commit trailers, its commit subjects and
    the files it touched, never file contents. It sits in `<wt>/.factory-run/`, which `info/exclude`
    keeps out of `git status`.
+   **Amended 2026-12-26: not at fleet 1.12.0.** That version stops at `preflight` whenever it gets
+   `--dead-end-file` or `--charter-file` ("Cannot access 'MAX_EXTENSION_FILE_BYTES' before
+   initialization"): `bin/fleet.mjs` starts the run at line 300, and the constant that reading the
+   file needs stands at line 401. So every resume of a lapsed branch was released before a model ran.
+   While the fleet pin is exactly `1.12.0`, run.sh leaves the flag out and records
+   `dead-end-left-out`. The resume still starts at the lapsed tip; what the model misses is the
+   summary. A new pin gets the flag again by itself, so try one resume with the real fleet first
+   (`tests/fakes/fleet` fails like 1.12.0 and knows nothing of a later one).
 7. **The node's own pause/resume**: on `quota-paused` or `wall-clock` the loop saves the exact fleet
    argv in `$FACTORY_HOME/run/slot-N.json`, keeps the worktree and the lock, and re-runs the identical
    argv in the same worktree on the next iteration (fleet's resume reconciliation). At most 3 resumes
