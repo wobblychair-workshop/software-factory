@@ -8,7 +8,7 @@ Every node runs the same set, pinned by `factory/VERSION`.
 | `prosecution.json` | run loop → `adversarial-review` (`--fail-on`, `--quorum`, `--loop-max`), fleet `prosecuteFailOn` | written |
 | `budget.json` | run loop → `fleet --max-strikes --wall-clock-minutes` defaults per weight; claim TTLs | written |
 | `quarantine.json` | flaky gate: quarantined tests, each with an expiry | written (empty) |
-| `branch-protection.json` | `factory/bin/apply-branch-protection.sh` (repo admin runs it once) | written |
+| `branch-protection.json` | what GitHub holds (ADR-0011); `factory/bin/apply-branch-protection.sh --check --github` compares | written |
 | `build.toml` | vetto 0.6.5 policy for build/test steps the run loop runs itself: no network, writes bounded to the worktree + `$HOME/.factory/cache`. `vetto --profile strict --policy … --tui none --` from the worktree root | written (T6) |
 | `agent.toml` | vetto 0.6.5 policy for model-turn commands the run loop runs itself: egress only to the claude-code adapter's API hosts on 443. Needs `--agent claude` and `--net "$(factory/bin/lib/vetto-net.sh factory/policy/agent.toml)"` | written (T6) |
 | `dcg.toml` | destructive-command-guard 0.15.3 config for the unattended shell hook: fail closed, deny by default, blocks pushes, GitHub writes, `--dangerously-skip-permissions`, `curl … \| sh`, loosening ralon/vetto | written (T6) |

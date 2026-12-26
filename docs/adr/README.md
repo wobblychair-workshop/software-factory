@@ -16,3 +16,4 @@ directory once the desk adopts it; until then, copy `0003-chassis.md` as the tem
 | [0008](0008-workshop-folder-and-its-gate.md) | Small builds land in `workshop/<name>/`, and `make test` runs the gate that fits the change; the tests' room gets a `/dev`, `/proc` and `/tmp` of its own | accepted |
 | [0009](0009-secret-scan.md) | What a push would make public is searched for secrets first, on the node; CI looks for the known forms | accepted |
 | [0010](0010-the-reviewers-room.md) | fleet's reviewer runs in a read-only room of its own, with a login that cannot be renewed and one way out | accepted |
+| [0011](0011-main-is-locked.md) | `main` and the tags are locked; the bot passes with a pull request only; the policy file says what GitHub holds | accepted |

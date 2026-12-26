@@ -13,12 +13,12 @@ set -euo pipefail
 # shellcheck source=tests/fakes/lib.sh
 . "$(dirname "$0")/fakes/lib.sh"
 
-# I15: this ticket may not edit factory/policy/**. The new policy is a desk note the desk copies over
-# main's file; while main still holds the pre-note file (that exact sha256), the cases read the note.
+# Most cases run on the simulation's policy, which has every kind of rule. Main's own file says what
+# GitHub really holds (ADR-0011); the case main-says-what-github-holds reads it.
 MAIN_POLICY="$REPO_ROOT/factory/policy/branch-protection.json"
 NOTE="$REPO_ROOT/tests/sim/desk/factory/policy/branch-protection.json"
-PRE_NOTE_SHA=ae2cc39516e1071e1b38434e7c473a3331debb51a503e948fb17b0063d4a5c54
-if [ "$(sha256sum "$MAIN_POLICY" | cut -d' ' -f1)" = "$PRE_NOTE_SHA" ]; then PRE_NOTE=1 POLICY="$NOTE"; else PRE_NOTE=0 POLICY="$MAIN_POLICY"; fi
+ANSWER="$REPO_ROOT/tests/fixtures/github-rules-answer.json"
+POLICY="$NOTE"
 GATES="$REPO_ROOT/.github/workflows/gates.yml"
 unset FAKE_GH_OWNER_TYPE  # the fake's default (User) unless a case says otherwise
 WRITES='.[0] == "api" and (index("PUT") or index("POST") or index("PATCH") or index("DELETE"))'
@@ -234,7 +234,11 @@ case_refuses_made_up_fields() {
   refused "an unknown key beside type in a rule" '.rulesets[0].rules[1].on = "deletion"' "rule non_fast_forward: key on"
   refused "an unknown condition" '.rulesets[0].conditions.path = ["factory/HALT"]' "conditions.path"
   refused "a bypass actor written into the policy" \
-    '.rulesets[0].bypass_actors = [{actor_id: 5, actor_type: "RepositoryRole", bypass_mode: "always"}]' "bypass_actors must be empty"
+    '.rulesets[0].bypass_actors = [{actor_id: 5, actor_type: "RepositoryRole", bypass_mode: "always"}]' "bypass_actors may hold only"
+  refused "an App that passes always, written into the policy" \
+    '.rulesets[0].bypass_actors = [{actor_id: 5, actor_type: "Integration", bypass_mode: "always"}]' "bypass_actors may hold only"
+  refused "a deploy key with an id" \
+    '.rulesets[0].bypass_actors = [{actor_id: 5, actor_type: "DeployKey", bypass_mode: "always"}]' "bypass_actors may hold only"
   refused "no protection key" 'del(.protection)' "protection is missing"
   refused "merge_queue under protection (not a protection field)" '.protection = {merge_queue: {required: true}}' "protection.merge_queue"
   refused "classic protection beside the ruleset that covers it (the old policy)" ".protection = $OLD_CLASSIC" \
@@ -283,7 +287,7 @@ case_app_bypass_actor() {
   FACTORY_APP_ID=987654 abp
   check "dry run with the App: exit 0, no write sent" eq "$RC:$(fakegh_calls "$WRITES")" "0:0"
   check "prints the App as the only bypass actor" \
-    eval 'grep -qx "# bypass actor: GitHub App 987654 (Integration, always), the only one, on ruleset(s) main (FACTORY_APP_ID)" <<<"$OUT"'
+    eval 'grep -qx "# bypass actor: GitHub App 987654 (Integration, always), on ruleset(s) main (FACTORY_APP_ID)" <<<"$OUT"'
   check "the printed POST body carries it, and no other actor" eq "$(body_of 'POST repos/test/repo/rulesets' | jq -c .bypass_actors)" "$app"
   check "no NOTE line: no classic protection is left for the bypass to miss" eq "$(grep -c '^# NOTE' <<<"$OUT" || true)" 0
   check "no classic protection call with the App either" eq "$(grep '^gh api' <<<"$OUT" | grep -c 'branches/main/protection' || true)" 0
@@ -343,16 +347,75 @@ case_check_i18() {
   check "... the required set is the both-paths set" eq "$(jq -c '(.required | sort) == (.both_paths | sort)' <<<"$OUT")" true
   check "... and says so on stderr" eval '[[ "$ERR" == *"I18 holds"* ]]'
   check "--check is offline: no gh call" eq "$(wc -l <"$FAKE_GH_LOG" | tr -d ' ')" 0
-  check "main's policy is the pre-note file or passes --check" \
-    eval '[ "$PRE_NOTE" = 1 ] || "$BIN/apply-branch-protection.sh" --check --policy "$MAIN_POLICY" >/dev/null 2>&1'
-  if [ "$PRE_NOTE" = 1 ]; then
-    check_i18 "$MAIN_POLICY"
-    check "--check on main's pre-note policy: exit 2, fail" eq "$RC:$(jq -r .result <<<"$OUT")" 2:fail
-    check "... its extra checks are the old \`gates / <job>\` contexts" \
-      eq "$(jq -c '[.extra[] | startswith("gates / ")] | (length > 0 and all)' <<<"$OUT")" true
-    check "... with no integration_id" eq "$(jq -c '.no_integration | length > 0' <<<"$OUT")" true
-    check "... and names them on stderr" eval '[[ "$ERR" == *"required check gates / "*"is no gates.yml job"* ]]'
-  fi
+  check_i18 "$MAIN_POLICY"
+  check "--check on main's policy: exit 0, pass, though no ruleset asks for a check" \
+    eq "$RC:$(jq -r .result <<<"$OUT"):$(jq '[.rulesets[].rules[] | select(.type == "required_status_checks")] | length' "$MAIN_POLICY")" 0:pass:0
+}
+
+# Main's file against a stored answer of GitHub (what \`--check --github\` printed on 2026-12-26), offline.
+case_main_says_what_github_holds() {
+  fakegh_setup
+  need_yq || return 0
+  local pol="$WORLD/pol.json" ans="$WORLD/ans.json"
+  held() {  # held <policy> <answer>: sets RC, OUT, ERR
+    RC=0
+    OUT="$("$BIN/apply-branch-protection.sh" --check --policy "$1" --answer "$2" 2>"$WORLD/err")" || RC=$?
+    # shellcheck disable=SC2034  # ERR is read inside the eval strings passed to check
+    ERR="$(command cat "$WORLD/err")"
+  }
+  red() {  # red <name> <jq edit of the policy> <jq edit of the answer> <message fragment>
+    # shellcheck disable=SC2034  # want is read inside the eval string passed to check
+    local want="$4"
+    jq "$2" "$MAIN_POLICY" >"$pol"; jq "$3" "$ANSWER" >"$ans"
+    held "$pol" "$ans"
+    check "$1: exit 2" eq "$RC:$(jq -r .result <<<"$OUT")" 2:fail
+    check "... named" eval '[[ "$ERR" == *"$want"* ]]'
+  }
+  : >"$FAKE_GH_LOG"
+  held "$MAIN_POLICY" "$ANSWER"
+  check "main's policy says what GitHub holds: exit 0" eq "$RC:$(jq -r .result <<<"$OUT")" 0:pass
+  check "... and stderr says so" eval '[[ "$ERR" == *"the policy says what GitHub holds"*"2 ruleset(s)"* ]]'
+  check "... without a call" eq "$(wc -l <"$FAKE_GH_LOG" | tr -d ' ')" 0
+  red "one check's name changed in the policy" '.merge_checks[0] = "gates / context"' . "GitHub reported no check run named gates / context"
+  red "a bypass that is wider on GitHub" . '(.rulesets[] | select(.name == "main") | .bypass_actors[] | select(.actor_type == "Integration") | .bypass_mode) = "always"' \
+    "GitHub holds ruleset main with other fields"
+  red "one more actor on GitHub" . '(.rulesets[] | select(.name == "tags") | .bypass_actors) += [{actor_id: 5, actor_type: "RepositoryRole", bypass_mode: "always"}]' \
+    "GitHub holds ruleset tags with other fields"
+  red "a ruleset switched off on GitHub" . '(.rulesets[] | select(.name == "main") | .enforcement) = "disabled"' "GitHub holds ruleset main with other fields"
+  red "a ruleset gone from GitHub" . '.rulesets |= map(select(.name != "main"))' "GitHub has no ruleset main"
+  red "a ruleset that the policy does not name" . '.rulesets += [.rulesets[0] | .name = "other"]' "does not name: other"
+  red "classic protection put back" . '.protection = {enforce_admins: true}' "the classic protection of main is not the policy"
+
+  # --github gives the same answer from GitHub's own calls, and only reads.
+  mkdir "$WORLD/shim"
+  command cat >"$WORLD/shim/gh" <<'GH'
+#!/usr/bin/env bash
+set -o pipefail
+echo "$*" >>"$WORLD/gh-calls"
+jqx=. path=""
+while [ $# -gt 0 ]; do
+  case "$1" in api|--paginate) ;; --jq) jqx="$2"; shift ;; repos/*) path="$1" ;; *) echo "shim gh: $1" >&2; exit 9 ;; esac; shift
+done
+case "$path" in
+  */branches/main/protection) echo "gh: Branch not protected (HTTP 404)" >&2; exit 1 ;;
+  */rulesets\?*) jq -c '[.rulesets | to_entries[] | {id: .key, name: .value.name}]' "$ANSWER" ;;
+  */rulesets/*) jq -c --argjson i "${path##*/}" --argjson hide "${HIDE:-false}" '.rulesets[$i] + {id: $i} | if $hide then del(.bypass_actors) else . end' "$ANSWER" ;;
+  */pulls\?*) echo '[{"merged_at": "2026-12-26T00:00:00Z", "head": {"sha": "abc"}}, {"merged_at": null, "head": {"sha": "closed"}}]' ;;
+  */commits/abc/check-runs*) jq -c '{check_runs: ([.checks[] | {name: ., app: {id: 15368}}] + [{name: "foreign", app: {id: 1}}])}' "$ANSWER" ;;
+  *) echo "shim gh: $path" >&2; exit 9 ;;
+esac | jq -rc "$jqx"
+GH
+  chmod +x "$WORLD/shim/gh"
+  live() {
+    RC=0
+    OUT="$(export WORLD ANSWER; PATH="$WORLD/shim:$PATH" "$BIN/apply-branch-protection.sh" --check --github --repo test/repo --policy "$MAIN_POLICY" 2>"$WORLD/err")" || RC=$?
+  }
+  live
+  check "--github builds the same answer from GitHub's calls: exit 0" \
+    eq "$RC:$(jq -cS '.answer | del(.repo)' <<<"$OUT")" "0:$(jq -cS 'del(.repo)' "$ANSWER")"
+  check "... and only reads" eq "$(grep -cE -- '-X|--method|--input|-f ' "$WORLD/gh-calls" || true)" 0
+  HIDE=true live
+  check "a token that may not see who passes a ruleset: exit 1, not a pass" eval '[ "$RC" = 1 ] && grep -q "does not show this token who may pass" "$WORLD/err"'
 }
 
 # --check fails when gates.yml and the policy part: a new both-paths job, a required job made
@@ -494,7 +557,7 @@ case_workflows_static() {
 
 echo "test_halt_rules"
 for c in fake-gh-settings dry-run-prints-calls classic-protection-removed drift-is-corrected unmanaged-left-alone \
-         refuses-made-up-fields read-errors-fail app-bypass-actor check-i18 check-i18-drift merge-queue-gated bootstrap \
+         refuses-made-up-fields read-errors-fail app-bypass-actor check-i18 check-i18-drift main-says-what-github-holds merge-queue-gated bootstrap \
          workflows-static; do
   run_case "$c"
 done
